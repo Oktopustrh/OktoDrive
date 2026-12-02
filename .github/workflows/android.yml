@@ -2,11 +2,14 @@ name: Android build
 on:
   push:
   pull_request:
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -32,7 +35,24 @@ jobs:
           git clone https://github.com/Manevolent/ts3j.git "$RUNNER_TEMP/ts3j"
           git -C "$RUNNER_TEMP/ts3j" checkout --detach db57d60c989e399626aa16d921390f5033e6cdeb
           mvn -B -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install
+      - name: Configure persistent TS signing if available
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OKTODRIVE_KEYSTORE_BASE64 }}
+          OKTODRIVE_STORE_PASSWORD: ${{ secrets.OKTODRIVE_STORE_PASSWORD }}
+          OKTODRIVE_KEY_ALIAS: ${{ secrets.OKTODRIVE_KEY_ALIAS }}
+          OKTODRIVE_KEY_PASSWORD: ${{ secrets.OKTODRIVE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$OKTODRIVE_STORE_PASSWORD" ] && [ -n "$OKTODRIVE_KEY_ALIAS" ] && [ -n "$OKTODRIVE_KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/oktodrive.jks"
+            echo "OKTODRIVE_KEYSTORE_PATH=$RUNNER_TEMP/oktodrive.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Persistent signing unavailable; APK is a diagnostic debug build only, not eligible for in-app releases."
+          fi
       - name: Build debug APK
+        env:
+          OKTODRIVE_STORE_PASSWORD: ${{ secrets.OKTODRIVE_STORE_PASSWORD }}
+          OKTODRIVE_KEY_ALIAS: ${{ secrets.OKTODRIVE_KEY_ALIAS }}
+          OKTODRIVE_KEY_PASSWORD: ${{ secrets.OKTODRIVE_KEY_PASSWORD }}
         run: gradle --no-daemon :app:assembleDebug
       - name: Upload debug APK
         if: success()
@@ -41,3 +61,9 @@ jobs:
           name: oktodrive-ts-debug-apk
           archive: false
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish TS update
+        if: github.event_name == 'push' && github.ref == 'refs/heads/oktodrive-ts' && env.OKTODRIVE_KEYSTORE_PATH != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/publish_ts.py
