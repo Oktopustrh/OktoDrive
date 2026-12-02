@@ -10,3 +10,10 @@
 - Test on Inrico and Anysecu radios, including physical keys, audio routing, reconnect and simultaneous installation with Mumble.
 
 Current branch baseline explicitly lacks implemented audio/PTT. No TS engine or working TS APK is claimed yet. Audit CI/release workflows before building or publishing.
+
+## Shared requirements for TS and Mumble
+
+- On fresh installation default Start on boot and Keep screen awake to ON. Persist settings across updates and restarts; expose switches for intentional override.
+- First launch guides operator through any required Android/vendor autostart and battery optimization settings; do not silently change protected OS settings. Boot receiver and permitted foreground service must restore radio operation after reboot, subject to Android version and device restrictions. Test boot after first launch and after unlock; automatic foreground Activity launch is not guaranteed on stock Android.
+- Keep display awake while radio UI is visible (FLAG_KEEP_SCREEN_ON); test dedicated-radio/kiosk or OEM settings where continuous display is required. Do not defeat explicit user power-off or lock. Allow brightness adjustment.
+- Verify on clean Inrico/Anysecu installation, reboot, power cycling and battery operation. Start with TS implementation; port to Mumble separately without destabilizing the existing release.
