@@ -125,13 +125,27 @@ class MainActivity : Activity() {
         ts = null
         client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
     }
+    private fun networkAvailable(): Boolean {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val network = cm.activeNetwork ?: return false
+        return cm.getNetworkCapabilities(network)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
     private fun scheduleReconnect() {
         val profile = sessionProfile ?: return
         if (!reconnecting || isDestroyed) return
         val delay = minOf(30000L, 3000L * (1L shl minOf(retryCount, 3)))
         retryCount++
         refreshHandler.postDelayed({
-            if (reconnecting && sessionProfile === profile && ts == null && !isDestroyed) startTeamSpeak(profile.host, profile.port, profile.nickname, sessionPassword)
+            if (reconnecting && sessionProfile === profile && ts == null && !isDestroyed) {
+                if (!networkAvailable()) {
+                    connectionStatus.text = "● Venter på nettverk"
+                    previousLogs = (previousLogs + "\n" + java.time.Instant.now() + " RECONNECT skipped: no active internet network").takeLast(400000)
+                    scheduleReconnect()
+                } else {
+                    connectionStatus.text = "● Nett tilgjengelig – kobler til på nytt"
+                    startTeamSpeak(profile.host, profile.port, profile.nickname, sessionPassword)
+                }
+            }
         }, delay)
     }
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
@@ -155,7 +169,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.3-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.4-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -260,7 +274,6 @@ class MainActivity : Activity() {
                 if (isDestroyed || ts !== client) return@runOnUiThread
                 tsBusy = false
                 if (!client.connected()) { lostConnection(client); return@runOnUiThread }
-                if (!client.connected()) { lostConnection(client); return@runOnUiThread }
                 result.onSuccess { renderTsSnapshot(it) }.onFailure { Toast.makeText(this, it.localizedMessage ?: "Kanalbytte mislyktes", Toast.LENGTH_SHORT).show() }
             }
         }
@@ -269,7 +282,6 @@ class MainActivity : Activity() {
         val client = ts ?: return
         if (tsBusy || client.isTransmitting() || !client.connected()) return
         client.logUi("Direct channel selection id=$id")
-        requestedChannelId = id
         tsBusy = true
         client.switchChannel(id) { result ->
             runOnUiThread {
@@ -282,7 +294,7 @@ class MainActivity : Activity() {
         }
     }
     private fun showChannelPicker() {
-        val items = latestSnapshot?.channels.orEmpty()
+        val items = latestSnapshot?.channels.orEmpty().filterNot { it.decorative || it.locked }
         if (items.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
         AlertDialog.Builder(this).setTitle("Velg kanal").setItems(items.map { it.name }.toTypedArray()) { _, i -> selectTsChannel(items[i].id) }.show()
     }
@@ -298,6 +310,7 @@ class MainActivity : Activity() {
                     tsBusy = false
                     if (isDestroyed || ts !== client) return@runOnUiThread
                     result.onSuccess { renderTsSnapshot(it) }
+                    if (!client.connected()) { lostConnection(client); return@runOnUiThread }
                     scheduleTsRefresh(client)
                 }
             }
@@ -511,7 +524,7 @@ class MainActivity : Activity() {
                             "Oppsett / tilkobling" -> toggleSetup()
                             "Velg kanal" -> showChannelPicker()
                             "Tilkoblingslogg" -> showDiagnostics()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.3", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.4", Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
