@@ -63,10 +63,28 @@ class MainActivity : Activity() {
     private var connecting = false
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
 
+    private var exportLog = ""
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 901 && resultCode == RESULT_OK) {
+            runCatching { contentResolver.openOutputStream(checkNotNull(data?.data))!!.use { it.write(exportLog.toByteArray(Charsets.UTF_8)) } }
+                .onSuccess { Toast.makeText(this, "Logg lagret", Toast.LENGTH_SHORT).show() }
+                .onFailure { Toast.makeText(this, "Kunne ikke lagre logg", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private fun showDiagnostics() {
         val log = ts?.diagnostics() ?: lastDiagnostics
         AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
             .setNegativeButton("Lukk", null)
+            .setNeutralButton("Lagre logg") { _, _ ->
+                exportLog = log
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.1.9-logg.txt")
+                }, 901)
+            }
             .setPositiveButton("Kopier") { _, _ ->
                 val clipboard = getSystemService(android.content.ClipboardManager::class.java)
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OktoDrive TS logg", log))
@@ -155,7 +173,7 @@ class MainActivity : Activity() {
         }
         channelList.addView(text("Brukere i aktiv kanal", 17f, navy, true))
         if (snapshot.warning != null) channelList.addView(text(snapshot.warning, 14f, muted))
-        else if (snapshot.users.isEmpty()) channelList.addView(text("Ingen brukere mottatt", 14f, muted))
+        if (snapshot.users.isEmpty()) channelList.addView(text("Ingen brukere mottatt", 14f, muted))
         else snapshot.users.forEach { channelList.addView(text(it, 15f)) }
     }
 
@@ -380,6 +398,7 @@ class MainActivity : Activity() {
         connectButton.setOnClickListener {
             if (mumbleConnected) {
                 refreshHandler.removeCallbacksAndMessages(null)
+                lastDiagnostics = ts?.diagnostics() ?: lastDiagnostics
                 ts?.close()
                 ts = null
                 tsBusy = false
