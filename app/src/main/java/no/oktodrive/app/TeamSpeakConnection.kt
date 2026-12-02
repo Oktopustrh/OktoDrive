@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Control-plane prototype. Voice is not enabled by this adapter. */
-internal class TeamSpeakConnection(context: Context) {
+internal class TeamSpeakConnection(private val context: Context) {
     private val identityFile = File(context.noBackupFilesDir, "ts-test-identity.ini")
     private val worker = Executors.newSingleThreadExecutor()
     private val trace = mutableListOf<String>()
@@ -18,7 +18,7 @@ internal class TeamSpeakConnection(context: Context) {
         if (trace.size >= 5000) trace.removeAt(0)
         trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms [${Thread.currentThread().name}] state=${socket?.state ?: "NONE"}: $message")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.3 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.4 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
@@ -38,18 +38,47 @@ internal class TeamSpeakConnection(context: Context) {
         val message = err.message.orEmpty().lowercase()
         return message.contains("permission") || message.contains("password") || message.contains("channel full") || message.contains("max clients") || message.contains("talk power")
     }
+    private val deniedUntil = mutableMapOf<Int, Long>()
+    private var nextMoveAt = 0L
+    private var floodUntil = 0L
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+    private fun move(id: Int, client: LocalTeamspeakClientSocket): Result<Unit> {
+        if (now() < floodUntil) return Result.failure(IllegalStateException("Kanalbytte midlertidig satt på pause (serverens flombeskyttelse)"))
+        val wait = nextMoveAt - now()
+        if (wait > 0) {
+            note("MOVE throttle wait=${wait}ms")
+            Thread.sleep(wait)
+        }
+        requireConnected()
+        nextMoveAt = now() + 900L
+        val result = command("clientmove id=$id name=${eventChannels[id]?.name}") { client.joinChannel(id, "") }
+        val err = result.exceptionOrNull()
+        if (err != null) {
+            if (commandError(err)?.errorId == 524) {
+                floodUntil = now() + 15000L
+                note("FLOOD protection active; pausing moves for 15000ms")
+            } else if (skipDenied(err)) {
+                deniedUntil[id] = now() + 120000L
+                note("MOVE denied cached id=$id TTL=120000ms")
+            }
+        } else deniedUntil.remove(id)
+        return result
+    }
     fun browse(ids: List<Int>, result: (Result<Snapshot>) -> Unit) {
         worker.execute {
             result(runCatching {
                 val client = requireConnected()
                 note("BROWSE start candidates=${ids.size} active=$ownChannel")
                 var moved = false
-                for (id in ids.distinct().take(12)) {
+                var attempts = 0
+                for (id in ids.distinct()) {
                     requireConnected()
                     val target = eventChannels[id]
                     if (id == ownChannel) continue
-                    if (target?.locked == true) { note("BROWSE skip locked id=$id name=${target.name}"); continue }
-                    val attempt = command("clientmove id=$id name=${target?.name}") { client.joinChannel(id, "") }
+                    if (target == null || target.locked || target.decorative) { note("BROWSE skip local id=$id"); continue }
+                    if ((deniedUntil[id] ?: 0L) > now()) { note("BROWSE skip cached denial id=$id"); continue }
+                    if (++attempts > 5) break
+                    val attempt = move(id, client)
                     if (attempt.isSuccess) {
                         ownChannel = id; audio?.clearSpeaker(); moved = true
                         note("BROWSE success id=$id")
@@ -78,7 +107,9 @@ internal class TeamSpeakConnection(context: Context) {
             eventLocations.filterValues { it == active }.keys.mapNotNull { eventUsers[it] }.sorted(),
             if (eventChannels.isEmpty() && cached.channels.isEmpty()) "Ingen kanaldata mottatt" else null)
     }
-    data class Channel(val id: Int, val name: String, val parent: Int = 0, val order: Int = 0, val locked: Boolean = false)
+    data class Channel(val id: Int, val name: String, val parent: Int = 0, val order: Int = 0, val locked: Boolean = false) {
+        val decorative: Boolean get() = name.startsWith("[") && name.substringBefore("]").contains("spacer", ignoreCase = true)
+    }
     private fun orderedChannels(): List<Channel> {
         val all = eventChannels.values.toList()
         val out = mutableListOf<Channel>()
@@ -104,6 +135,20 @@ internal class TeamSpeakConnection(context: Context) {
     }
     data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
 
+    private val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+    private var networkCallbackRegistered = false
+    private fun networkSummary(): String {
+        val net = connectivity.activeNetwork ?: return "no active network"
+        val caps = connectivity.getNetworkCapabilities(net) ?: return "network=$net capabilities unavailable"
+        val links = connectivity.getLinkProperties(net)
+        return "network=$net wifi=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)} cellular=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)} vpn=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)} validated=${caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)} interface=${links?.interfaceName} IPv4=${links?.linkAddresses?.any { it.address is java.net.Inet4Address }} IPv6=${links?.linkAddresses?.any { it.address is java.net.Inet6Address }} dnsCount=${links?.dnsServers?.size}"
+    }
+    private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { note("NETWORK available $network; ${networkSummary()}") }
+        override fun onLost(network: android.net.Network) { note("NETWORK lost $network; ${networkSummary()}") }
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) { note("NETWORK capabilities changed; ${networkSummary()}") }
+        override fun onLinkPropertiesChanged(network: android.net.Network, links: android.net.LinkProperties) { note("NETWORK link changed; ${networkSummary()}") }
+    }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
     private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
     private fun <T> command(name: String, block: () -> T): Result<T> {
@@ -152,7 +197,8 @@ internal class TeamSpeakConnection(context: Context) {
         worker.execute {
             result(runCatching {
                 val client = requireConnected()
-                command("clientmove id=$id name=${eventChannels[id]?.name}") { client.joinChannel(id, "") }.getOrThrow()
+                check(eventChannels[id]?.decorative != true) { "Dette er en skillelinje" }
+                move(id, client).getOrThrow()
                 ownChannel = id
                 audio?.clearSpeaker()
                 eventSnapshot()
@@ -170,6 +216,8 @@ internal class TeamSpeakConnection(context: Context) {
             val outcome = runCatching {
                 socket?.close()
                 socket = null
+                note("NETWORK initial: ${networkSummary()}")
+                if (!networkCallbackRegistered) { runCatching { connectivity.registerDefaultNetworkCallback(networkCallback); networkCallbackRegistered = true }.onFailure { note("NETWORK callback error: ${it.javaClass.simpleName}") } }
                 note("Loading local identity")
                 val identity = if (identityFile.exists()) {
                     identityFile.inputStream().use { LocalIdentity.read(it) }
@@ -239,6 +287,7 @@ internal class TeamSpeakConnection(context: Context) {
                 client.setExceptionHandler { e ->
                     protocolError.compareAndSet(null, e)
                     describe(e)
+                    note("NETWORK at protocol error: ${networkSummary()}")
                 }
                 try {
                     client.setIdentity(identity)
@@ -293,6 +342,7 @@ internal class TeamSpeakConnection(context: Context) {
             runCatching { socket?.close() }
             socket = null
             note("Disconnected")
+            if (networkCallbackRegistered) { runCatching { connectivity.unregisterNetworkCallback(networkCallback) }; networkCallbackRegistered = false }
             watchdog.shutdownNow()
             done?.invoke()
         }
