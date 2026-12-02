@@ -308,7 +308,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.5-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.6-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -677,7 +677,7 @@ class MainActivity : Activity() {
                             "Tilkoblingslogg" -> showDiagnostics()
                             "Radioknapper" -> configureButtons()
                             "Sjekk oppdatering" -> checkForUpdates()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.5", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.6", Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
