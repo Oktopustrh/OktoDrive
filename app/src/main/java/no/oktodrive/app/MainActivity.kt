@@ -60,6 +60,17 @@ class MainActivity : Activity() {
 
     private var ts: TeamSpeakConnection? = null
     private var connecting = false
+    private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
+
+    private fun showDiagnostics() {
+        val log = ts?.diagnostics() ?: lastDiagnostics
+        AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
+            .setNegativeButton("Lukk", null)
+            .setPositiveButton("Kopier") { _, _ ->
+                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OktoDrive TS logg", log))
+            }.show()
+    }
 
     private fun startTeamSpeak(host: String, port: Int, name: String, password: String) {
         if (connecting) return
@@ -72,6 +83,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || ts !== client) return@runOnUiThread
                 connecting = false
+                lastDiagnostics = client.diagnostics()
                 connectButton.isEnabled = true
                 result.fold(onSuccess = { names ->
                     mumbleConnected = true
@@ -87,7 +99,8 @@ class MainActivity : Activity() {
                     connectionStatus.setTextColor(Color.rgb(190, 55, 45))
                     AlertDialog.Builder(this)
                         .setTitle("TeamSpeak")
-                        .setMessage(e.localizedMessage ?: e.javaClass.simpleName)
+                        .setMessage((e.localizedMessage ?: e.javaClass.simpleName) + "\n\n" + lastDiagnostics)
+                        .setNegativeButton("Logg") { _, _ -> showDiagnostics() }
                         .setPositiveButton("OK", null).show()
                 })
             }
@@ -258,9 +271,10 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(4), dp(14), dp(4))
             setOnClickListener { anchor ->
                 PopupMenu(this@MainActivity, anchor).apply {
+                    menu.add("Tilkoblingslogg")
                     menu.add("Om OktoDrive TS")
-                    setOnMenuItemClickListener {
-                        Toast.makeText(this@MainActivity, "TeamSpeak-test – lyd er ikke aktivert", Toast.LENGTH_SHORT).show()
+                    setOnMenuItemClickListener { item ->
+                        if (item.title == "Tilkoblingslogg") showDiagnostics() else Toast.makeText(this@MainActivity, "TeamSpeak-test – lyd er ikke aktivert", Toast.LENGTH_SHORT).show()
                         true
                     }
                     show()
