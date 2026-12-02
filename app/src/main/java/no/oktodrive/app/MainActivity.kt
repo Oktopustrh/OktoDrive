@@ -71,6 +71,69 @@ class MainActivity : Activity() {
         if (!hasFocus) { ts?.releasePtt(); if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE" }
     }
     private var connecting = false
+    private var sessionProfile: TeamSpeakTestProfile? = null
+    private var sessionPassword = ""
+    private var reconnecting = false
+    private var retryCount = 0
+    private var previousLogs = ""
+    private var restoreChannel: Int? = null
+    private lateinit var logoutButton: Button
+    private val navButtons = mutableListOf<Button>()
+    private fun setRadioEnabled(enabled: Boolean) {
+        pttButton.isEnabled = enabled
+        navButtons.forEach { it.isEnabled = enabled }
+    }
+    private fun archive(client: TeamSpeakConnection) {
+        previousLogs = (previousLogs + "\n--- SESSION ---\n" + client.diagnostics()).takeLast(400000)
+    }
+    private fun logout() {
+        sessionProfile = null
+        sessionPassword = ""
+        reconnecting = false
+        connecting = false
+        restoreChannel = null
+        refreshHandler.removeCallbacksAndMessages(null)
+        val old = ts
+        ts = null
+        mumbleConnected = false
+        tsBusy = false
+        latestSnapshot = null
+        requestedChannelId = null
+        setRadioEnabled(false)
+        logoutButton.isEnabled = false
+        setupPanel.visibility = View.VISIBLE
+        activeChannelText.text = "Ingen kanal"
+        speakerText.text = "Logget av"
+        connectionStatus.text = "● Logget av"
+        connectionStatus.setTextColor(Color.rgb(190,55,45))
+        connectButton.text = "KOBLE TIL TEAMSPEAK"
+        connectButton.isEnabled = old == null
+        old?.logUi("Manual logout; reconnect cancelled")
+        old?.close { runOnUiThread { archive(old); if (ts == null && sessionProfile == null) connectButton.isEnabled = true } }
+    }
+    private fun lostConnection(client: TeamSpeakConnection) {
+        if (ts !== client || reconnecting) return
+        client.logUi("Detected connection loss; disabling radio")
+        restoreChannel = latestSnapshot?.activeId ?: restoreChannel
+        reconnecting = true
+        mumbleConnected = false
+        tsBusy = false
+        setRadioEnabled(false)
+        connectionStatus.text = "● Forbindelse brutt – kobler til på nytt"
+        connectionStatus.setTextColor(Color.rgb(180,120,15))
+        refreshHandler.removeCallbacksAndMessages(null)
+        ts = null
+        client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
+    }
+    private fun scheduleReconnect() {
+        val profile = sessionProfile ?: return
+        if (!reconnecting || isDestroyed) return
+        val delay = minOf(30000L, 3000L * (1L shl minOf(retryCount, 3)))
+        retryCount++
+        refreshHandler.postDelayed({
+            if (reconnecting && sessionProfile === profile && ts == null && !isDestroyed) startTeamSpeak(profile.host, profile.port, profile.nickname, sessionPassword)
+        }, delay)
+    }
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
 
     private var exportLog = ""
@@ -84,7 +147,7 @@ class MainActivity : Activity() {
     }
 
     private fun showDiagnostics() {
-        val log = ts?.diagnostics() ?: lastDiagnostics
+        val log = previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics)
         AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
@@ -92,7 +155,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.2-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.3-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -103,7 +166,9 @@ class MainActivity : Activity() {
 
     private fun startTeamSpeak(host: String, port: Int, name: String, password: String) {
         if (connecting) return
+        if (!reconnecting) { sessionProfile = TeamSpeakTestProfile(host, port, name); sessionPassword = password; previousLogs = ""; retryCount = 0 }
         connecting = true
+        logoutButton.isEnabled = true
         connectButton.isEnabled = false
         connectionStatus.text = "● Kobler til TeamSpeak …"
         val client = TeamSpeakConnection(this)
@@ -116,8 +181,10 @@ class MainActivity : Activity() {
                 connectButton.isEnabled = true
                 result.fold(onSuccess = { names ->
                     mumbleConnected = true
+                    reconnecting = false
+                    retryCount = 0
                     connectionStatus.text = "● Tilkoblet TeamSpeak – lydtest"
-                    pttButton.isEnabled = true
+                    setRadioEnabled(true)
                     setupPanel.visibility = View.GONE
                     connectionStatus.setTextColor(Color.rgb(25, 130, 65))
                     connectButton.text = "KOBLE FRA"
@@ -127,8 +194,18 @@ class MainActivity : Activity() {
                     refreshHandler.removeCallbacks(speakerTick)
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
+                    val restore = restoreChannel
+                    restoreChannel = null
+                    if (restore != null && names.activeId != restore) selectTsChannel(restore)
                 }, onFailure = { e ->
                     ts = null
+                    if (reconnecting) {
+                        client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
+                        return@runOnUiThread
+                    }
+                    sessionProfile = null
+                    sessionPassword = ""
+                    logoutButton.isEnabled = false
                     client.close()
                     connectionStatus.text = "● TeamSpeak-tilkobling feilet"
                     connectionStatus.setTextColor(Color.rgb(190, 55, 45))
@@ -154,6 +231,7 @@ class MainActivity : Activity() {
     private val speakerTick = object : Runnable {
         override fun run() {
             val client = ts
+            if (client != null && mumbleConnected && !client.connected()) { lostConnection(client); return }
             val voice = client?.voiceStatus()
             val label = when {
                 client?.isTransmitting() == true -> "Du snakker"
@@ -170,13 +248,27 @@ class MainActivity : Activity() {
         val snap = latestSnapshot ?: return
         if (snap.channels.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
         val index = snap.channels.indexOfFirst { it.id == (requestedChannelId ?: snap.activeId) }
-        val target = if (index < 0) { if (direction > 0) 0 else snap.channels.lastIndex }
-            else (index + direction + snap.channels.size) % snap.channels.size
-        selectTsChannel(snap.channels[target].id)
+        val client = ts ?: return
+        if (tsBusy || client.isTransmitting() || !client.connected()) return
+        val size = snap.channels.size
+        val start = if (index < 0) { if (direction > 0) -1 else 0 } else index
+        val ids = (1..size).map { snap.channels[(start + direction * it + size * 2) % size].id }
+        client.logUi("Browse direction=$direction active=${snap.activeId}")
+        tsBusy = true
+        client.browse(ids) { result ->
+            runOnUiThread {
+                if (isDestroyed || ts !== client) return@runOnUiThread
+                tsBusy = false
+                if (!client.connected()) { lostConnection(client); return@runOnUiThread }
+                if (!client.connected()) { lostConnection(client); return@runOnUiThread }
+                result.onSuccess { renderTsSnapshot(it) }.onFailure { Toast.makeText(this, it.localizedMessage ?: "Kanalbytte mislyktes", Toast.LENGTH_SHORT).show() }
+            }
+        }
     }
     private fun selectTsChannel(id: Int) {
         val client = ts ?: return
-        if (tsBusy || client.isTransmitting()) return
+        if (tsBusy || client.isTransmitting() || !client.connected()) return
+        client.logUi("Direct channel selection id=$id")
         requestedChannelId = id
         tsBusy = true
         client.switchChannel(id) { result ->
@@ -198,6 +290,7 @@ class MainActivity : Activity() {
     private fun scheduleTsRefresh(client: TeamSpeakConnection) {
         refreshHandler.postDelayed({
             if (isDestroyed || ts !== client || !mumbleConnected) return@postDelayed
+            if (!client.connected()) { lostConnection(client); return@postDelayed }
             if (tsBusy) { scheduleTsRefresh(client); return@postDelayed }
             tsBusy = true
             client.refresh { result ->
@@ -414,7 +507,12 @@ class MainActivity : Activity() {
                     menu.add("Tilkoblingslogg")
                     menu.add("Om OktoDrive TS")
                     setOnMenuItemClickListener { item ->
-                        if (item.title == "Tilkoblingslogg") showDiagnostics() else Toast.makeText(this@MainActivity, "TeamSpeak 0.2.0 – eksperimentell lydtest", Toast.LENGTH_SHORT).show()
+                        when (item.title.toString()) {
+                            "Oppsett / tilkobling" -> toggleSetup()
+                            "Velg kanal" -> showChannelPicker()
+                            "Tilkoblingslogg" -> showDiagnostics()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.3", Toast.LENGTH_SHORT).show()
+                        }
                         true
                     }
                     show()
@@ -467,23 +565,8 @@ class MainActivity : Activity() {
             background = rounded(navy, 12)
         }
         connectButton.setOnClickListener {
-            if (mumbleConnected) {
-                refreshHandler.removeCallbacksAndMessages(null)
-                lastDiagnostics = ts?.diagnostics() ?: lastDiagnostics
-                ts?.close()
-                ts = null
-                tsBusy = false
-                pttButton.isEnabled = false
-                setupPanel.visibility = View.VISIBLE
-                latestSnapshot = null
-                requestedChannelId = null
-                speakerText.text = "Ikke tilkoblet"
-                activeChannelText.text = "Aktiv talegruppe: Ingen"
-                mumbleConnected = false
-                connectionStatus.text = "● Ikke tilkoblet"
-                connectionStatus.setTextColor(Color.rgb(190, 55, 45))
-                connectButton.text = "KOBLE TIL TEAMSPEAK"
-                renderChannels()
+            if (mumbleConnected || reconnecting || connecting) {
+                logout()
             } else {
                 val host = addressInput.text.toString().trim()
                 val port = portInput.text.toString().toIntOrNull()
@@ -533,10 +616,10 @@ class MainActivity : Activity() {
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(64) }
         channelCard.addView(speakerText)
         val nav = LinearLayout(this)
-        nav.addView(Button(this).apply { text = "− Kanal"; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
-        nav.addView(Button(this).apply { text = "Kanal +"; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        nav.addView(Button(this).apply { text = "− Kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        nav.addView(Button(this).apply { text = "Kanal +"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         channelCard.addView(nav)
-        channelCard.addView(Button(this).apply { text = "Velg kanal"; setOnClickListener { showChannelPicker() } })
+        channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } })
         channelCard.addView(spacer(14))
 
         channelCard.addView(
@@ -551,6 +634,7 @@ class MainActivity : Activity() {
                 setOnTouchListener { _, event ->
                     when (event.actionMasked) {
                         android.view.MotionEvent.ACTION_DOWN -> {
+                            ts?.logUi("PTT down microphonePermission=" + (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED))
                             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 902)
                             } else if (ts?.pressPtt() == true) {
@@ -591,6 +675,8 @@ class MainActivity : Activity() {
             )
         )
 
+        logoutButton = Button(this).apply { text = "LOGG AV"; isEnabled = false; setOnClickListener { logout() } }
+        channelCard.addView(logoutButton)
         root.addView(channelCard)
     }
 }
