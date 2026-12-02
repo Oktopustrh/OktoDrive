@@ -15,15 +15,55 @@ internal class TeamSpeakConnection(context: Context) {
     private val trace = mutableListOf<String>()
     private val started = android.os.SystemClock.elapsedRealtime()
     @Synchronized private fun note(message: String) {
-        if (trace.size >= 1000) trace.removeAt(0)
-        trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms: $message")
+        if (trace.size >= 5000) trace.removeAt(0)
+        trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms [${Thread.currentThread().name}] state=${socket?.state ?: "NONE"}: $message")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.2 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.3 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
     fun releasePtt() { audio?.release() }
     private var listDenied = true
+    @Volatile private var closing = false
+    fun connected(): Boolean = !closing && socket?.state?.toString() == "CONNECTED"
+    fun logUi(message: String) { note("UI $message") }
+    private fun requireConnected(): LocalTeamspeakClientSocket {
+        check(connected()) { "Forbindelsen er brutt" }
+        return checkNotNull(socket)
+    }
+    private fun commandError(e: Throwable): com.github.manevolent.ts3j.command.CommandException? =
+        generateSequence(e) { it.cause }.filterIsInstance<com.github.manevolent.ts3j.command.CommandException>().firstOrNull()
+    private fun skipDenied(e: Throwable): Boolean {
+        val err = commandError(e) ?: return false
+        val message = err.message.orEmpty().lowercase()
+        return message.contains("permission") || message.contains("password") || message.contains("channel full") || message.contains("max clients") || message.contains("talk power")
+    }
+    fun browse(ids: List<Int>, result: (Result<Snapshot>) -> Unit) {
+        worker.execute {
+            result(runCatching {
+                val client = requireConnected()
+                note("BROWSE start candidates=${ids.size} active=$ownChannel")
+                var moved = false
+                for (id in ids.distinct().take(12)) {
+                    requireConnected()
+                    val target = eventChannels[id]
+                    if (id == ownChannel) continue
+                    if (target?.locked == true) { note("BROWSE skip locked id=$id name=${target.name}"); continue }
+                    val attempt = command("clientmove id=$id name=${target?.name}") { client.joinChannel(id, "") }
+                    if (attempt.isSuccess) {
+                        ownChannel = id; audio?.clearSpeaker(); moved = true
+                        note("BROWSE success id=$id")
+                        break
+                    }
+                    val error = attempt.exceptionOrNull()!!
+                    if (!connected() || !skipDenied(error)) throw error
+                    note("BROWSE skip denied id=$id error=${commandError(error)?.errorId}")
+                }
+                check(moved) { "Ingen tilgjengelig kanal i denne retningen" }
+                eventSnapshot()
+            })
+        }
+    }
     private val eventChannels = java.util.concurrent.ConcurrentHashMap<Int, Channel>()
     private val eventUsers = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val eventLocations = java.util.concurrent.ConcurrentHashMap<Int, Int>()
@@ -38,7 +78,7 @@ internal class TeamSpeakConnection(context: Context) {
             eventLocations.filterValues { it == active }.keys.mapNotNull { eventUsers[it] }.sorted(),
             if (eventChannels.isEmpty() && cached.channels.isEmpty()) "Ingen kanaldata mottatt" else null)
     }
-    data class Channel(val id: Int, val name: String, val parent: Int = 0, val order: Int = 0)
+    data class Channel(val id: Int, val name: String, val parent: Int = 0, val order: Int = 0, val locked: Boolean = false)
     private fun orderedChannels(): List<Channel> {
         val all = eventChannels.values.toList()
         val out = mutableListOf<Channel>()
@@ -60,7 +100,7 @@ internal class TeamSpeakConnection(context: Context) {
     private fun saveChannel(id: Int, fields: Map<String, String>) {
         val old = eventChannels[id]
         val name = fields["channel_name"] ?: old?.name ?: return
-        eventChannels[id] = Channel(id, name, (fields["pid"] ?: fields["cpid"])?.toIntOrNull() ?: old?.parent ?: 0, fields["channel_order"]?.toIntOrNull() ?: old?.order ?: 0)
+        eventChannels[id] = Channel(id, name, (fields["pid"] ?: fields["cpid"])?.toIntOrNull() ?: old?.parent ?: 0, fields["channel_order"]?.toIntOrNull() ?: old?.order ?: 0, fields["channel_flag_password"]?.let { it == "1" } ?: old?.locked ?: false)
     }
     data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
 
@@ -68,6 +108,7 @@ internal class TeamSpeakConnection(context: Context) {
     private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
     private fun <T> command(name: String, block: () -> T): Result<T> {
         val thread = Thread.currentThread()
+        val begin = android.os.SystemClock.elapsedRealtime()
         note("COMMAND START: $name")
         val timer = watchdog.schedule({
             note("COMMAND TIMEOUT: $name (8 seconds)")
@@ -75,10 +116,12 @@ internal class TeamSpeakConnection(context: Context) {
         }, 8, TimeUnit.SECONDS)
         return try {
             val value = block()
-            note("COMMAND OK: $name")
+            note("COMMAND OK: $name duration=${android.os.SystemClock.elapsedRealtime()-begin}ms")
             Result.success(value)
         } catch (e: Exception) {
-            note("COMMAND FAILED: $name: ${e.javaClass.simpleName}; ${e.stackTrace.firstOrNull()}")
+            val error = commandError(e)
+            val message = (error?.message ?: e.message.orEmpty()).replace(Regex("[\\r\\n]"), " ").take(200)
+            note("COMMAND FAILED: $name duration=${android.os.SystemClock.elapsedRealtime()-begin}ms type=${e.javaClass.simpleName} code=${error?.errorId} message=$message stack=${e.stackTrace.firstOrNull()}")
             Result.failure(e)
         } finally {
             timer.cancel(false)
@@ -108,8 +151,8 @@ internal class TeamSpeakConnection(context: Context) {
     fun switchChannel(id: Int, result: (Result<Snapshot>) -> Unit) {
         worker.execute {
             result(runCatching {
-                val client = checkNotNull(socket) { "Ikke tilkoblet" }
-                command("clientmove channel=$id") { client.joinChannel(id, "") }.getOrThrow()
+                val client = requireConnected()
+                command("clientmove id=$id name=${eventChannels[id]?.name}") { client.joinChannel(id, "") }.getOrThrow()
                 ownChannel = id
                 audio?.clearSpeaker()
                 eventSnapshot()
@@ -118,7 +161,7 @@ internal class TeamSpeakConnection(context: Context) {
     }
 
     fun refresh(result: (Result<Snapshot>) -> Unit) {
-        worker.execute { result(runCatching { snapshot(checkNotNull(socket)) }) }
+        worker.execute { result(runCatching { snapshot(requireConnected()) }) }
     }
 
     fun connect(profile: TeamSpeakTestProfile, password: String,
@@ -142,7 +185,7 @@ internal class TeamSpeakConnection(context: Context) {
                 client.addListener(object : com.github.manevolent.ts3j.event.TS3Listener {
                     override fun onChannelList(e: com.github.manevolent.ts3j.event.ChannelListEvent) {
                         saveChannel(e.channelId, e.map)
-                        note("EVENT channel id=${e.channelId}")
+                        note("EVENT channel id=${e.channelId} name=${eventChannels[e.channelId]?.name} locked=${eventChannels[e.channelId]?.locked}")
                     }
                     override fun onChannelCreate(e: com.github.manevolent.ts3j.event.ChannelCreateEvent) {
                         saveChannel(e.channelId, e.map)
@@ -162,7 +205,12 @@ internal class TeamSpeakConnection(context: Context) {
                         if (e.clientId == client.clientId) ownChannel = e.clientTargetId
                         note("EVENT client join id=${e.clientId} channel=${e.clientTargetId}")
                     }
+                    override fun onDisconnected(e: com.github.manevolent.ts3j.event.DisconnectedEvent) {
+                        note("EVENT disconnected reason=${e.map["reasonid"]} message=${e.map["reasonmsg"]}")
+                        audio?.release()
+                    }
                     override fun onClientMoved(e: com.github.manevolent.ts3j.event.ClientMovedEvent) {
+                        note("EVENT move client=${e.clientId} target=${e.targetChannelId}")
                         eventLocations[e.clientId] = e.targetChannelId
                         if (e.clientId == client.clientId) { ownChannel = e.targetChannelId; audio?.clearSpeaker() }
                     }
@@ -235,7 +283,8 @@ internal class TeamSpeakConnection(context: Context) {
         }
     }
 
-    fun close() {
+    fun close(done: (() -> Unit)? = null) {
+        closing = true
         audio?.release()
         worker.execute {
             note("Disconnect requested")
@@ -245,6 +294,7 @@ internal class TeamSpeakConnection(context: Context) {
             socket = null
             note("Disconnected")
             watchdog.shutdownNow()
+            done?.invoke()
         }
         worker.shutdown()
     }
