@@ -4,7 +4,7 @@ package no.oktodrive.app
 internal data class TeamSpeakTestProfile(
     val host: String = "ts.veiensvenner.no",
     val port: Int = 9987,
-    val nickname: String = "OktoDrive TS Test"
+    val nickname: String = "Odd Test"
 ) {
     init {
         require(host.isNotBlank())
