@@ -60,6 +60,16 @@ class MainActivity : Activity() {
     }
 
     private var ts: TeamSpeakConnection? = null
+    private lateinit var pttButton: Button
+    override fun onPause() {
+        ts?.releasePtt()
+        if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE"
+        super.onPause()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) { ts?.releasePtt(); if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE" }
+    }
     private var connecting = false
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
 
@@ -82,7 +92,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.1.9-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.0-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -106,7 +116,8 @@ class MainActivity : Activity() {
                 connectButton.isEnabled = true
                 result.fold(onSuccess = { names ->
                     mumbleConnected = true
-                    connectionStatus.text = "● Tilkoblet TeamSpeak (uten lyd)"
+                    connectionStatus.text = "● Tilkoblet TeamSpeak – lydtest"
+                    pttButton.isEnabled = true
                     connectionStatus.setTextColor(Color.rgb(25, 130, 65))
                     connectButton.text = "KOBLE FRA"
                     channelList.removeAllViews()
@@ -344,7 +355,7 @@ class MainActivity : Activity() {
                     menu.add("Tilkoblingslogg")
                     menu.add("Om OktoDrive TS")
                     setOnMenuItemClickListener { item ->
-                        if (item.title == "Tilkoblingslogg") showDiagnostics() else Toast.makeText(this@MainActivity, "TeamSpeak-test – lyd er ikke aktivert", Toast.LENGTH_SHORT).show()
+                        if (item.title == "Tilkoblingslogg") showDiagnostics() else Toast.makeText(this@MainActivity, "TeamSpeak 0.2.0 – eksperimentell lydtest", Toast.LENGTH_SHORT).show()
                         true
                     }
                     show()
@@ -402,6 +413,7 @@ class MainActivity : Activity() {
                 ts?.close()
                 ts = null
                 tsBusy = false
+                pttButton.isEnabled = false
                 activeChannelText.text = "Aktiv talegruppe: Ingen"
                 mumbleConnected = false
                 connectionStatus.text = "● Ikke tilkoblet"
@@ -457,12 +469,30 @@ class MainActivity : Activity() {
 
         channelCard.addView(
             Button(this).apply {
-                text = "🎙   PTT – IKKE TILGJENGELIG ENNÅ"
+                pttButton = this
+                text = "HOLD INNE FOR Å SNAKKE"
                 isEnabled = false
                 textSize = 17f
                 minHeight = dp(82)
                 background = rounded(Color.rgb(232, 239, 247), 12)
-                setTextColor(disabledText)
+                setTextColor(navy)
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 902)
+                            } else if (ts?.pressPtt() == true) {
+                                parent.requestDisallowInterceptTouchEvent(true)
+                                text = "SENDER – SLIPP FOR Å LYTTE"
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_UP -> {
+                            ts?.releasePtt(); text = "HOLD INNE FOR Å SNAKKE"
+                            parent.requestDisallowInterceptTouchEvent(false)
+                        }
+                    }
+                    true
+                }
             },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -473,7 +503,7 @@ class MainActivity : Activity() {
         channelCard.addView(spacer(12))
         channelCard.addView(
             text(
-                "ⓘ  Test av TeamSpeak-kanalbytte og brukerliste. Lyd og PTT er ikke aktivert ennå.",
+                "ⓘ  Eksperimentell lydtest. Hold inne PTT for å snakke. Første trykk kan be om mikrofontillatelse.",
                 13f,
                 muted
             )
