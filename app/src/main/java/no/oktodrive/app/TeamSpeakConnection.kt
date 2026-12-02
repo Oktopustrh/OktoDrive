@@ -18,12 +18,12 @@ internal class TeamSpeakConnection(context: Context) {
         if (trace.size >= 1000) trace.removeAt(0)
         trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms: $message")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.1 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.2 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
     fun releasePtt() { audio?.release() }
-    private var listDenied = false
+    private var listDenied = true
     private val eventChannels = java.util.concurrent.ConcurrentHashMap<Int, Channel>()
     private val eventUsers = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val eventLocations = java.util.concurrent.ConcurrentHashMap<Int, Int>()
@@ -34,11 +34,34 @@ internal class TeamSpeakConnection(context: Context) {
     fun isTransmitting(): Boolean = audio?.isTransmitting() == true
     private fun eventSnapshot(): Snapshot {
         val active = ownChannel ?: socket?.let { eventLocations[it.clientId] } ?: cached.activeId
-        return Snapshot(eventChannels.values.sortedBy { it.id }.ifEmpty { cached.channels }, active,
+        return Snapshot(orderedChannels().ifEmpty { cached.channels }, active,
             eventLocations.filterValues { it == active }.keys.mapNotNull { eventUsers[it] }.sorted(),
             if (eventChannels.isEmpty() && cached.channels.isEmpty()) "Ingen kanaldata mottatt" else null)
     }
-    data class Channel(val id: Int, val name: String)
+    data class Channel(val id: Int, val name: String, val parent: Int = 0, val order: Int = 0)
+    private fun orderedChannels(): List<Channel> {
+        val all = eventChannels.values.toList()
+        val out = mutableListOf<Channel>()
+        val seen = mutableSetOf<Int>()
+        fun visit(parent: Int) {
+            val remaining = all.filter { it.parent == parent && it.id !in seen }.toMutableList()
+            var previous = 0
+            while (remaining.isNotEmpty()) {
+                val next = remaining.firstOrNull { it.order == previous } ?: remaining.minByOrNull { it.id } ?: break
+                remaining.remove(next)
+                if (seen.add(next.id)) { out.add(next); visit(next.id) }
+                previous = next.id
+            }
+        }
+        visit(0)
+        all.sortedBy { it.id }.forEach { if (seen.add(it.id)) out.add(it) }
+        return out
+    }
+    private fun saveChannel(id: Int, fields: Map<String, String>) {
+        val old = eventChannels[id]
+        val name = fields["channel_name"] ?: old?.name ?: return
+        eventChannels[id] = Channel(id, name, (fields["pid"] ?: fields["cpid"])?.toIntOrNull() ?: old?.parent ?: 0, fields["channel_order"]?.toIntOrNull() ?: old?.order ?: 0)
+    }
     data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
 
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
@@ -88,7 +111,8 @@ internal class TeamSpeakConnection(context: Context) {
                 val client = checkNotNull(socket) { "Ikke tilkoblet" }
                 command("clientmove channel=$id") { client.joinChannel(id, "") }.getOrThrow()
                 ownChannel = id
-                snapshot(client)
+                audio?.clearSpeaker()
+                eventSnapshot()
             })
         }
     }
@@ -117,15 +141,17 @@ internal class TeamSpeakConnection(context: Context) {
                 val client = LocalTeamspeakClientSocket()
                 client.addListener(object : com.github.manevolent.ts3j.event.TS3Listener {
                     override fun onChannelList(e: com.github.manevolent.ts3j.event.ChannelListEvent) {
-                        val name = e.map["channel_name"] ?: return
-                        eventChannels[e.channelId] = Channel(e.channelId, name)
+                        saveChannel(e.channelId, e.map)
                         note("EVENT channel id=${e.channelId}")
                     }
                     override fun onChannelCreate(e: com.github.manevolent.ts3j.event.ChannelCreateEvent) {
-                        e.map["channel_name"]?.let { eventChannels[e.channelId] = Channel(e.channelId, it) }
+                        saveChannel(e.channelId, e.map)
                     }
                     override fun onChannelEdit(e: com.github.manevolent.ts3j.event.ChannelEditedEvent) {
-                        e.map["channel_name"]?.let { eventChannels[e.channelId] = Channel(e.channelId, it) }
+                        saveChannel(e.channelId, e.map)
+                    }
+                    override fun onChannelMoved(e: com.github.manevolent.ts3j.event.ChannelMovedEvent) {
+                        e.map["cid"]?.toIntOrNull()?.let { saveChannel(it, e.map) }
                     }
                     override fun onChannelDeleted(e: com.github.manevolent.ts3j.event.ChannelDeletedEvent) {
                         e.map["cid"]?.toIntOrNull()?.let { eventChannels.remove(it) }
@@ -138,7 +164,7 @@ internal class TeamSpeakConnection(context: Context) {
                     }
                     override fun onClientMoved(e: com.github.manevolent.ts3j.event.ClientMovedEvent) {
                         eventLocations[e.clientId] = e.targetChannelId
-                        if (e.clientId == client.clientId) ownChannel = e.targetChannelId
+                        if (e.clientId == client.clientId) { ownChannel = e.targetChannelId; audio?.clearSpeaker() }
                     }
                     override fun onClientLeave(e: com.github.manevolent.ts3j.event.ClientLeaveEvent) {
                         eventLocations.remove(e.clientId)
