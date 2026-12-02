@@ -92,7 +92,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.0-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.1-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -118,10 +118,14 @@ class MainActivity : Activity() {
                     mumbleConnected = true
                     connectionStatus.text = "● Tilkoblet TeamSpeak – lydtest"
                     pttButton.isEnabled = true
+                    setupPanel.visibility = View.GONE
                     connectionStatus.setTextColor(Color.rgb(25, 130, 65))
                     connectButton.text = "KOBLE FRA"
                     channelList.removeAllViews()
                     renderTsSnapshot(names)
+                    client.setVolume(if (mutedSpeaker) 0f else volumeGain)
+                    refreshHandler.removeCallbacks(speakerTick)
+                    refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
                 }, onFailure = { e ->
                     ts = null
@@ -140,6 +144,54 @@ class MainActivity : Activity() {
 
     private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var tsBusy = false
+    private var latestSnapshot: TeamSpeakConnection.Snapshot? = null
+    private lateinit var speakerText: TextView
+    private lateinit var setupPanel: LinearLayout
+    private fun toggleSetup() { setupPanel.visibility = if (setupPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    private var volumeGain = 1f
+    private var mutedSpeaker = false
+    private val speakerTick = object : Runnable {
+        override fun run() {
+            val client = ts
+            val voice = client?.voiceStatus()
+            val label = when {
+                client?.isTransmitting() == true -> "Du snakker"
+                voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900 -> "Snakker nå: " + client.speakerName(voice.first)
+                voice != null -> "Siste taler: " + client.speakerName(voice.first)
+                mumbleConnected -> "Lytter …"
+                else -> "Ikke tilkoblet"
+            }
+            if (::speakerText.isInitialized) speakerText.text = label
+            refreshHandler.postDelayed(this, 250)
+        }
+    }
+    private fun browseChannel(direction: Int) {
+        val snap = latestSnapshot ?: return
+        if (snap.channels.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
+        val index = snap.channels.indexOfFirst { it.id == snap.activeId }
+        val target = if (index < 0) { if (direction > 0) 0 else snap.channels.lastIndex }
+            else (index + direction + snap.channels.size) % snap.channels.size
+        selectTsChannel(snap.channels[target].id)
+    }
+    private fun selectTsChannel(id: Int) {
+        val client = ts ?: return
+        if (tsBusy || client.isTransmitting()) return
+        tsBusy = true
+        client.switchChannel(id) { result ->
+            runOnUiThread {
+                tsBusy = false
+                if (isDestroyed || ts !== client) return@runOnUiThread
+                result.onSuccess { renderTsSnapshot(it) }.onFailure {
+                    Toast.makeText(this, "Kanalbytte avvist: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+    private fun showChannelPicker() {
+        val items = latestSnapshot?.channels.orEmpty()
+        if (items.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle("Velg kanal").setItems(items.map { it.name }.toTypedArray()) { _, i -> selectTsChannel(items[i].id) }.show()
+    }
 
     private fun scheduleTsRefresh(client: TeamSpeakConnection) {
         refreshHandler.postDelayed({
@@ -158,9 +210,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderTsSnapshot(snapshot: TeamSpeakConnection.Snapshot) {
+        latestSnapshot = snapshot
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
-        activeChannelText.text = "Aktiv talegruppe: ${active?.name ?: "Ukjent"}"
+        activeChannelText.text = active?.name ?: snapshot.activeId?.let { "Kanal $it" } ?: "Ukjent kanal"
         snapshot.channels.forEach { channel ->
             channelList.addView(Button(this).apply {
                 text = if (channel.id == snapshot.activeId) "✓  ${channel.name}" else channel.name
@@ -352,6 +405,8 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(4), dp(14), dp(4))
             setOnClickListener { anchor ->
                 PopupMenu(this@MainActivity, anchor).apply {
+                    menu.add("Oppsett / tilkobling")
+                    menu.add("Velg kanal")
                     menu.add("Tilkoblingslogg")
                     menu.add("Om OktoDrive TS")
                     setOnMenuItemClickListener { item ->
@@ -367,6 +422,7 @@ class MainActivity : Activity() {
         root.addView(spacer(14))
 
         val serverCard = card()
+        setupPanel = serverCard
         serverCard.addView(text("⚙  Serverinnstillinger", 22f, navy, true))
         serverCard.addView(spacer(14))
 
@@ -414,6 +470,9 @@ class MainActivity : Activity() {
                 ts = null
                 tsBusy = false
                 pttButton.isEnabled = false
+                setupPanel.visibility = View.VISIBLE
+                latestSnapshot = null
+                speakerText.text = "Ikke tilkoblet"
                 activeChannelText.text = "Aktiv talegruppe: Ingen"
                 mumbleConnected = false
                 connectionStatus.text = "● Ikke tilkoblet"
@@ -447,8 +506,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+        serverCard.visibility = View.VISIBLE
         root.addView(serverCard)
-        root.addView(spacer(14))
+        root.addView(spacer(8))
 
         val channelCard = card()
         channelCard.addView(text("👥  Kanaler", 22f, navy, true))
@@ -457,14 +517,21 @@ class MainActivity : Activity() {
         channelList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
+        channelList.visibility = View.GONE
         channelCard.addView(channelList)
         renderChannels()
 
         channelCard.addView(spacer(14))
-        activeChannelText = text("👥  Aktiv talegruppe:   Ingen", 16f, navy, true)
+        activeChannelText = text("Ingen kanal", 32f, navy, true).apply { gravity = Gravity.CENTER }
         channelCard.addView(activeChannelText)
         channelCard.addView(spacer(10))
-        channelCard.addView(text("◉  Dobbeltvakt:   Ikke aktiv", 16f, navy, true))
+        speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(64) }
+        channelCard.addView(speakerText)
+        val nav = LinearLayout(this)
+        nav.addView(Button(this).apply { text = "− Kanal"; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        nav.addView(Button(this).apply { text = "Kanal +"; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        channelCard.addView(nav)
+        channelCard.addView(Button(this).apply { text = "Velg kanal"; setOnClickListener { showChannelPicker() } })
         channelCard.addView(spacer(14))
 
         channelCard.addView(
@@ -474,8 +541,8 @@ class MainActivity : Activity() {
                 isEnabled = false
                 textSize = 17f
                 minHeight = dp(82)
-                background = rounded(Color.rgb(232, 239, 247), 12)
-                setTextColor(navy)
+                background = rounded(blue, 12)
+                setTextColor(Color.WHITE)
                 setOnTouchListener { _, event ->
                     when (event.actionMasked) {
                         android.view.MotionEvent.ACTION_DOWN -> {
@@ -484,10 +551,12 @@ class MainActivity : Activity() {
                             } else if (ts?.pressPtt() == true) {
                                 parent.requestDisallowInterceptTouchEvent(true)
                                 text = "SENDER – SLIPP FOR Å LYTTE"
+                                background = rounded(Color.rgb(190,55,45),12)
                             }
                         }
                         android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_UP -> {
                             ts?.releasePtt(); text = "HOLD INNE FOR Å SNAKKE"
+                            background = rounded(blue,12)
                             parent.requestDisallowInterceptTouchEvent(false)
                         }
                     }
@@ -500,6 +569,14 @@ class MainActivity : Activity() {
             )
         )
 
+        channelCard.addView(Button(this).apply { text = "Demp høyttaler"; setOnClickListener { mutedSpeaker = !mutedSpeaker; ts?.setVolume(if (mutedSpeaker) 0f else volumeGain); text = if (mutedSpeaker) "Slå på høyttaler" else "Demp høyttaler" } })
+        val gainLabel = text("Mottaksvolum: 100 %", 15f, navy)
+        channelCard.addView(gainLabel)
+        channelCard.addView(android.widget.SeekBar(this).apply { max = 200; progress = 100; setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { volumeGain = value / 100f; gainLabel.text = "Mottaksvolum: $value %"; ts?.setVolume(if (mutedSpeaker) 0f else volumeGain) }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+        }) })
         channelCard.addView(spacer(12))
         channelCard.addView(
             text(
