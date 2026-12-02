@@ -42,8 +42,12 @@ internal class TeamSpeakConnection(context: Context) {
                 try {
                     client.setIdentity(identity)
                     client.setNickname(profile.nickname)
-                    val address = InetSocketAddress(profile.host, profile.port)
-                    require(!address.isUnresolved) { "Server DNS lookup failed" }
+                    val addresses = java.net.InetAddress.getAllByName(profile.host)
+                    note("DNS candidates: " + addresses.joinToString { it.hostAddress ?: "unknown" })
+                    val ipv4 = addresses.firstOrNull { it is java.net.Inet4Address }
+                        ?: throw java.net.UnknownHostException("No IPv4 address found")
+                    val address = InetSocketAddress(ipv4, profile.port)
+                    note("IPv4-only diagnostic test")
                     note("DNS resolved: ${address.address.hostAddress}:${address.port}")
                     val observer = Executors.newSingleThreadScheduledExecutor()
                     var lastState = ""
