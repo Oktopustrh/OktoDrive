@@ -252,7 +252,7 @@ class MainActivity : Activity() {
     }
 
     private fun showDiagnostics() {
-        val log = previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics)
+        val log = previousLogs + "\n" + (ts?.diagnostics() ?: if (previousLogs.isBlank()) lastDiagnostics else "")
         AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
