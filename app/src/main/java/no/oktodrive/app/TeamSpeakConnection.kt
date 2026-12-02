@@ -18,8 +18,12 @@ internal class TeamSpeakConnection(context: Context) {
         if (trace.size >= 1000) trace.removeAt(0)
         trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms: $message")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.1.9 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
-    private var socket: LocalTeamspeakClientSocket? = null
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.0 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Volatile private var socket: LocalTeamspeakClientSocket? = null
+    @Volatile private var audio: RadioAudio? = null
+    fun pressPtt(): Boolean = audio?.press() == true
+    fun releasePtt() { audio?.release() }
+    private var listDenied = false
     data class Channel(val id: Int, val name: String)
     data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
 
@@ -46,6 +50,7 @@ internal class TeamSpeakConnection(context: Context) {
     }
 
     private fun snapshot(client: LocalTeamspeakClientSocket): Snapshot {
+        if (listDenied) return cached
         note("Snapshot start, state=${client.state}")
         val channels = command("channellist") { client.listChannels().map { Channel(it.id, it.name) } }
         val users = command("clientlist") { client.listClients().toList() }
@@ -56,6 +61,7 @@ internal class TeamSpeakConnection(context: Context) {
         ).joinToString("; ").ifEmpty { null }
         cached = Snapshot(channels.getOrNull() ?: cached.channels, active ?: cached.activeId,
             users.getOrNull()?.filter { it.channelId == active }?.map { it.nickname } ?: emptyList(), warning)
+        if (channels.isFailure && users.isFailure) { listDenied = true; note("List polling suspended for this connection") }
         note("Snapshot complete: channels=${cached.channels.size}, users=${cached.users.size}, active=${cached.activeId}")
         return cached
     }
@@ -141,6 +147,7 @@ internal class TeamSpeakConnection(context: Context) {
                     }
                     note("Handshake completed, state=${client.state}; returning connection before channel queries")
                     socket = client
+                    runCatching { RadioAudio(::note).also { audio = it; it.attach(client) } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
                     cached
                 } catch (e: Exception) {
                     note("Connection failed: ${e.javaClass.simpleName}")
@@ -154,8 +161,10 @@ internal class TeamSpeakConnection(context: Context) {
     }
 
     fun close() {
+        audio?.release()
         worker.execute {
             note("Disconnect requested")
+            audio?.close(); audio = null
             command("disconnect") { socket?.disconnect() }
             runCatching { socket?.close() }
             socket = null
