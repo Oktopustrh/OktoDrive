@@ -18,7 +18,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         if (trace.size >= 5000) trace.removeAt(0)
         trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms [${Thread.currentThread().name}] state=${socket?.state ?: "NONE"}: $message")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.4 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.5 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
