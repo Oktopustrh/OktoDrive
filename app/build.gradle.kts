@@ -23,4 +23,4 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { implementation("com.github.Manevolent:ts3j:db57d60c98") }
+dependencies { implementation("com.github.manevolent:ts3j:1.0.3") }
