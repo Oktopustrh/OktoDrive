@@ -80,7 +80,7 @@ internal class TeamSpeakConnection(context: Context) {
                             connectionThread.interrupt()
                         }
                     }, 0, 200, TimeUnit.MILLISECONDS)
-                    try { client.connect(address, password, 30000L) }
+                    try { client.connect(address, if (password.isEmpty()) "" else com.github.manevolent.ts3j.util.Ts3Crypt.hashPassword(password), 30000L) }
                     finally {
                         observer.shutdownNow()
                         Thread.interrupted()
