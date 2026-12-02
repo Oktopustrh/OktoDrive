@@ -15,25 +15,56 @@ internal class TeamSpeakConnection(context: Context) {
     private val trace = mutableListOf<String>()
     private val started = android.os.SystemClock.elapsedRealtime()
     @Synchronized private fun note(message: String) {
-        if (trace.size < 100) trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms: $message")
+        if (trace.size >= 1000) trace.removeAt(0)
+        trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms: $message")
     }
-    @Synchronized fun diagnostics(): String = trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.1.9 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     private var socket: LocalTeamspeakClientSocket? = null
     data class Channel(val id: Int, val name: String)
     data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
 
+    private val watchdog = Executors.newSingleThreadScheduledExecutor()
+    private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
+    private fun <T> command(name: String, block: () -> T): Result<T> {
+        val thread = Thread.currentThread()
+        note("COMMAND START: $name")
+        val timer = watchdog.schedule({
+            note("COMMAND TIMEOUT: $name (8 seconds)")
+            thread.interrupt()
+        }, 8, TimeUnit.SECONDS)
+        return try {
+            val value = block()
+            note("COMMAND OK: $name")
+            Result.success(value)
+        } catch (e: Exception) {
+            note("COMMAND FAILED: $name: ${e.javaClass.simpleName}; ${e.stackTrace.firstOrNull()}")
+            Result.failure(e)
+        } finally {
+            timer.cancel(false)
+            Thread.interrupted()
+        }
+    }
+
     private fun snapshot(client: LocalTeamspeakClientSocket): Snapshot {
-        val channels = client.listChannels().map { Channel(it.id, it.name) }
-        val users = runCatching { client.listClients().toList() }
+        note("Snapshot start, state=${client.state}")
+        val channels = command("channellist") { client.listChannels().map { Channel(it.id, it.name) } }
+        val users = command("clientlist") { client.listClients().toList() }
         val active = users.getOrNull()?.firstOrNull { it.id == client.clientId }?.channelId
-        return Snapshot(channels, active, users.getOrNull()?.filter { it.channelId == active }?.map { it.nickname } ?: emptyList(), if (users.isFailure) "Brukerliste ikke tilgjengelig" else null)
+        val warning = listOfNotNull(
+            if (channels.isFailure) "Kanalliste utilgjengelig" else null,
+            if (users.isFailure) "Brukerliste utilgjengelig" else null
+        ).joinToString("; ").ifEmpty { null }
+        cached = Snapshot(channels.getOrNull() ?: cached.channels, active ?: cached.activeId,
+            users.getOrNull()?.filter { it.channelId == active }?.map { it.nickname } ?: emptyList(), warning)
+        note("Snapshot complete: channels=${cached.channels.size}, users=${cached.users.size}, active=${cached.activeId}")
+        return cached
     }
 
     fun switchChannel(id: Int, result: (Result<Snapshot>) -> Unit) {
         worker.execute {
             result(runCatching {
                 val client = checkNotNull(socket) { "Ikke tilkoblet" }
-                client.joinChannel(id, "")
+                command("clientmove channel=$id") { client.joinChannel(id, "") }.getOrThrow()
                 snapshot(client)
             })
         }
@@ -108,11 +139,9 @@ internal class TeamSpeakConnection(context: Context) {
                         observer.shutdownNow()
                         Thread.interrupted()
                     }
-                    note("Handshake completed; requesting channels")
-                    val channels = snapshot(client)
-                    note("Channels received: ${channels.channels.size}")
+                    note("Handshake completed, state=${client.state}; returning connection before channel queries")
                     socket = client
-                    channels
+                    cached
                 } catch (e: Exception) {
                     note("Connection failed: ${e.javaClass.simpleName}")
                     if (protocolError.get() == null) describe(e)
@@ -126,8 +155,12 @@ internal class TeamSpeakConnection(context: Context) {
 
     fun close() {
         worker.execute {
+            note("Disconnect requested")
+            command("disconnect") { socket?.disconnect() }
             runCatching { socket?.close() }
             socket = null
+            note("Disconnected")
+            watchdog.shutdownNow()
         }
         worker.shutdown()
     }
