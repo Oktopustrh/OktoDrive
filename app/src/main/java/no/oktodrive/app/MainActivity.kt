@@ -92,7 +92,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.1-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.2-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -144,6 +144,7 @@ class MainActivity : Activity() {
 
     private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var tsBusy = false
+    private var requestedChannelId: Int? = null
     private var latestSnapshot: TeamSpeakConnection.Snapshot? = null
     private lateinit var speakerText: TextView
     private lateinit var setupPanel: LinearLayout
@@ -161,14 +162,14 @@ class MainActivity : Activity() {
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
             }
-            if (::speakerText.isInitialized) speakerText.text = label
+            if (::speakerText.isInitialized && speakerText.text.toString() != label) speakerText.text = label
             refreshHandler.postDelayed(this, 250)
         }
     }
     private fun browseChannel(direction: Int) {
         val snap = latestSnapshot ?: return
         if (snap.channels.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
-        val index = snap.channels.indexOfFirst { it.id == snap.activeId }
+        val index = snap.channels.indexOfFirst { it.id == (requestedChannelId ?: snap.activeId) }
         val target = if (index < 0) { if (direction > 0) 0 else snap.channels.lastIndex }
             else (index + direction + snap.channels.size) % snap.channels.size
         selectTsChannel(snap.channels[target].id)
@@ -176,6 +177,7 @@ class MainActivity : Activity() {
     private fun selectTsChannel(id: Int) {
         val client = ts ?: return
         if (tsBusy || client.isTransmitting()) return
+        requestedChannelId = id
         tsBusy = true
         client.switchChannel(id) { result ->
             runOnUiThread {
@@ -206,10 +208,12 @@ class MainActivity : Activity() {
                     scheduleTsRefresh(client)
                 }
             }
-        }, 5000L)
+        }, 1000L)
     }
 
     private fun renderTsSnapshot(snapshot: TeamSpeakConnection.Snapshot) {
+        if (latestSnapshot == snapshot) return
+        if (latestSnapshot?.activeId != snapshot.activeId) requestedChannelId = snapshot.activeId
         latestSnapshot = snapshot
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
@@ -472,6 +476,7 @@ class MainActivity : Activity() {
                 pttButton.isEnabled = false
                 setupPanel.visibility = View.VISIBLE
                 latestSnapshot = null
+                requestedChannelId = null
                 speakerText.text = "Ikke tilkoblet"
                 activeChannelText.text = "Aktiv talegruppe: Ingen"
                 mumbleConnected = false
