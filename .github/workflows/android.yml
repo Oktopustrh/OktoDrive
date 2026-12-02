@@ -27,6 +27,11 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build pinned TS3J from source
+        run: |
+          git clone https://github.com/Manevolent/ts3j.git "$RUNNER_TEMP/ts3j"
+          git -C "$RUNNER_TEMP/ts3j" checkout --detach db57d60c989e399626aa16d921390f5033e6cdeb
+          mvn -B -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Upload debug APK
