@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/latest"
 
     override fun onDestroy() {
+        refreshHandler.removeCallbacksAndMessages(null)
         ts?.close()
         ts = null
         super.onDestroy()
@@ -91,7 +92,8 @@ class MainActivity : Activity() {
                     connectionStatus.setTextColor(Color.rgb(25, 130, 65))
                     connectButton.text = "KOBLE FRA"
                     channelList.removeAllViews()
-                    names.forEach { channelList.addView(text(it, 15f)) }
+                    renderTsSnapshot(names)
+                    scheduleTsRefresh(client)
                 }, onFailure = { e ->
                     ts = null
                     client.close()
@@ -105,6 +107,56 @@ class MainActivity : Activity() {
                 })
             }
         }
+    }
+
+    private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var tsBusy = false
+
+    private fun scheduleTsRefresh(client: TeamSpeakConnection) {
+        refreshHandler.postDelayed({
+            if (isDestroyed || ts !== client || !mumbleConnected) return@postDelayed
+            if (tsBusy) { scheduleTsRefresh(client); return@postDelayed }
+            tsBusy = true
+            client.refresh { result ->
+                runOnUiThread {
+                    tsBusy = false
+                    if (isDestroyed || ts !== client) return@runOnUiThread
+                    result.onSuccess { renderTsSnapshot(it) }
+                    scheduleTsRefresh(client)
+                }
+            }
+        }, 5000L)
+    }
+
+    private fun renderTsSnapshot(snapshot: TeamSpeakConnection.Snapshot) {
+        channelList.removeAllViews()
+        val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
+        activeChannelText.text = "Aktiv talegruppe: ${active?.name ?: "Ukjent"}"
+        snapshot.channels.forEach { channel ->
+            channelList.addView(Button(this).apply {
+                text = if (channel.id == snapshot.activeId) "✓  ${channel.name}" else channel.name
+                isAllCaps = false
+                minHeight = dp(48)
+                setOnClickListener {
+                    val client = ts ?: return@setOnClickListener
+                    if (tsBusy || channel.id == snapshot.activeId) return@setOnClickListener
+                    tsBusy = true
+                    client.switchChannel(channel.id) { result ->
+                        runOnUiThread {
+                            tsBusy = false
+                            if (isDestroyed || ts !== client) return@runOnUiThread
+                            result.onSuccess { renderTsSnapshot(it) }.onFailure {
+                                Toast.makeText(this@MainActivity, "Kanalbytte feilet: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            })
+        }
+        channelList.addView(text("Brukere i aktiv kanal", 17f, navy, true))
+        if (snapshot.warning != null) channelList.addView(text(snapshot.warning, 14f, muted))
+        else if (snapshot.users.isEmpty()) channelList.addView(text("Ingen brukere mottatt", 14f, muted))
+        else snapshot.users.forEach { channelList.addView(text(it, 15f)) }
     }
 
     private fun updateActiveChannelLabel() {
@@ -327,8 +379,11 @@ class MainActivity : Activity() {
         }
         connectButton.setOnClickListener {
             if (mumbleConnected) {
+                refreshHandler.removeCallbacksAndMessages(null)
                 ts?.close()
                 ts = null
+                tsBusy = false
+                activeChannelText.text = "Aktiv talegruppe: Ingen"
                 mumbleConnected = false
                 connectionStatus.text = "● Ikke tilkoblet"
                 connectionStatus.setTextColor(Color.rgb(190, 55, 45))
@@ -399,7 +454,7 @@ class MainActivity : Activity() {
         channelCard.addView(spacer(12))
         channelCard.addView(
             text(
-                "ⓘ  Test av TeamSpeak-innlogging og kanalliste. Lyd, kanalbytte og PTT er ikke aktivert ennå.",
+                "ⓘ  Test av TeamSpeak-kanalbytte og brukerliste. Lyd og PTT er ikke aktivert ennå.",
                 13f,
                 muted
             )
