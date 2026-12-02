@@ -16,6 +16,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile private var speaker: Pair<Int, Long>? = null
     @Volatile var gain = 1f
     fun voiceStatus(): Pair<Int, Long>? = speaker
+    fun clearSpeaker() { speaker = null; incoming.clear() }
     fun isTransmitting() = talking
     private fun amplify(buf: java.nio.ByteBuffer, offset: Int, size: Int) {
         val g = gain
