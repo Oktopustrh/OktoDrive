@@ -53,221 +53,45 @@ class MainActivity : Activity() {
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/latest"
 
     override fun onDestroy() {
-        mumble?.disconnect()
+        ts?.close()
+        ts = null
         super.onDestroy()
     }
 
-    private fun testServer(host: String, port: Int, status: TextView, button: Button) {
-        status.text = "●  Tester server …"
-        status.setTextColor(muted)
-        button.isEnabled = false
-        val pinKey = "cert_sha256_${host.lowercase()}:$port"
-        val knownPin = prefs.getString(pinKey, null)
-        Thread {
-            try {
-                val certificate = ServerCertificate.discover(host, port)
-                val fingerprint = ServerCertificate.fingerprint(certificate)
-                if (knownPin != null) {
-                    if (knownPin != fingerprint) {
-                        runOnUiThread {
-                            finishServerTest(status, button)
-                            AlertDialog.Builder(this)
-                                .setTitle("ADVARSEL: Serversertifikatet er endret")
-                                .setMessage(
-                                    "Tilkoblingen er blokkert. Serveren $host:$port viser nå et annet sertifikat. " +
-                                        "Kontroller endringen med serveradministrator før du eventuelt glemmer det lagrede sertifikatet i menyen.\n\n" +
-                                        "Nytt SHA-256:\n$fingerprint"
-                                )
-                                .setPositiveButton("OK", null)
-                                .show()
-                        }
-                        return@Thread
-                    }
-                    ServerCertificate.verifyPinned(host, port, knownPin)
-                    runOnUiThread {
-                        finishServerTest(status, button)
-                        AlertDialog.Builder(this)
-                            .setTitle("Sikker TLS-forbindelse bekreftet")
-                            .setMessage("Serversertifikatet samsvarer med lagret SHA-256. Du kan nå koble til Mumble.")
-                            .setPositiveButton("OK", null)
-                            .show()
-                    }
-                } else {
-                    runOnUiThread {
-                        finishServerTest(status, button)
-                        AlertDialog.Builder(this)
-                            .setTitle("Nytt serversertifikat")
-                            .setMessage(
-                                "Server: $host:$port\n\n" +
-                                    "Utsteder: ${certificate.issuerX500Principal.name}\n\n" +
-                                    "SHA-256:\n$fingerprint\n\n" +
-                                    "Sammenlign fingeravtrykket med serverens sertifikat via en uavhengig, pålitelig kanal før du godkjenner."
-                            )
-                            .setNegativeButton("Avbryt", null)
-                            .setPositiveButton("Jeg har kontrollert – godkjenn") { _, _ ->
-                                prefs.edit().putString(pinKey, fingerprint).apply()
-                                testServer(host, port, status, button)
-                            }
-                            .show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    finishServerTest(status, button)
-                    AlertDialog.Builder(this)
-                        .setTitle("Servertest")
-                        .setMessage("Kunne ikke opprette sikker TLS-forbindelse: ${e.localizedMessage ?: e.javaClass.simpleName}")
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
-            }
-        }.start()
-    }
+    private var ts: TeamSpeakConnection? = null
+    private var connecting = false
 
-    private fun finishServerTest(status: TextView, button: Button) {
-        status.text = "●  Ikke tilkoblet"
-        status.setTextColor(Color.rgb(190, 55, 45))
-        button.isEnabled = true
-    }
-
-    private fun checkForUpdates(manual: Boolean) {
-        Thread {
-            try {
-                val connection = (URL(releaseApi).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "OktoDrive-Android")
-                }
-                try {
-                    val code = connection.responseCode
-                    if (code == 404) {
-                        if (manual) runOnUiThread {
-                            AlertDialog.Builder(this)
-                                .setMessage("Ingen publisert OktoDrive-versjon ennå. Utviklingsbygg ligger foreløpig på GitHub Actions.")
-                                .setPositiveButton("OK", null)
-                                .show()
-                        }
-                        return@Thread
-                    }
-                    if (code != 200) throw IllegalStateException("GitHub svarte HTTP $code")
-                    val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    val assets = release.optJSONArray("assets")
-                    var apkUrl: String? = null
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val asset = assets.getJSONObject(i)
-                            if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
-                                apkUrl = asset.optString("browser_download_url")
-                                break
-                            }
-                        }
-                    }
-                    val tag = release.optString("tag_name")
-                    val version = tag.removePrefix("v").split(".")
-                    val publishedCode = version.getOrNull(0)?.toIntOrNull()?.let { major ->
-                        val minor = version.getOrNull(1)?.toIntOrNull() ?: 0
-                        val patch = version.getOrNull(2)?.toIntOrNull() ?: 0
-                        major * 1_000_000 + minor * 1_000 + patch
-                    }
-                    val installed = packageManager.getPackageInfo(packageName, 0)
-                    @Suppress("DEPRECATION")
-                    val currentCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
-                        installed.longVersionCode
-                    } else {
-                        installed.versionCode.toLong()
-                    }
-                    val downloadUrl = apkUrl
-                    if (downloadUrl != null && publishedCode != null && publishedCode > currentCode) {
-                        runOnUiThread {
-                            AlertDialog.Builder(this)
-                                .setTitle("Ny OktoDrive-versjon: $tag")
-                                .setMessage("Vil du laste ned oppdateringen? Android ber deg bekrefte installasjonen.")
-                                .setNegativeButton("Senere", null)
-                                .setPositiveButton("Last ned") { _, _ ->
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
-                                }
-                                .show()
-                        }
-                    } else if (manual) {
-                        runOnUiThread {
-                            AlertDialog.Builder(this)
-                                .setMessage("Ingen nyere publisert APK er tilgjengelig akkurat nå.")
-                                .setPositiveButton("OK", null)
-                                .show()
-                        }
-                    }
-                } finally {
-                    connection.disconnect()
-                }
-            } catch (e: Exception) {
-                if (manual) runOnUiThread {
-                    AlertDialog.Builder(this)
-                        .setMessage("Kunne ikke sjekke oppdateringer: ${e.localizedMessage}")
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
-            }
-        }.start()
-    }
-
-    private fun startMumble(host: String, port: Int, name: String, password: String) {
-        val pin = prefs.getString("cert_sha256_${host.lowercase()}:$port", null)
-        if (pin == null) {
-            AlertDialog.Builder(this)
-                .setTitle("Sertifikat må godkjennes")
-                .setMessage("Trykk TEST SERVERFORBINDELSE først, kontroller fingeravtrykket og godkjenn serversertifikatet.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
+    private fun startTeamSpeak(host: String, port: Int, name: String, password: String) {
+        if (connecting) return
+        connecting = true
         connectButton.isEnabled = false
-        mumble = MumbleClient(host, port, name, password, pin, object : MumbleClient.Listener {
-            override fun onStatus(message: String, connected: Boolean) {
-                runOnUiThread {
-                    mumbleConnected = connected
-                    connectionStatus.text = "●  $message"
-                    connectionStatus.setTextColor(
-                        if (connected) Color.rgb(25, 130, 65) else Color.rgb(190, 55, 45)
-                    )
-                    connectButton.text = if (connected) "KOBLE FRA" else "KOBLE TIL MUMBLE"
-                    connectButton.isEnabled = connected || message != "Kobler til Mumble …"
-                    if (!connected && message != "Kobler til Mumble …") {
-                        activeChannelId = null
-                        updateActiveChannelLabel()
-                    }
-                    renderChannels()
-                }
+        connectionStatus.text = "● Kobler til TeamSpeak …"
+        val client = TeamSpeakConnection(this)
+        ts = client
+        client.connect(TeamSpeakTestProfile(host, port, name), password) { result ->
+            runOnUiThread {
+                if (isDestroyed || ts !== client) return@runOnUiThread
+                connecting = false
+                connectButton.isEnabled = true
+                result.fold(onSuccess = { names ->
+                    mumbleConnected = true
+                    connectionStatus.text = "● Tilkoblet TeamSpeak (uten lyd)"
+                    connectionStatus.setTextColor(Color.rgb(25, 130, 65))
+                    connectButton.text = "KOBLE FRA"
+                    channelList.removeAllViews()
+                    names.forEach { channelList.addView(text(it, 15f)) }
+                }, onFailure = { e ->
+                    ts = null
+                    client.close()
+                    connectionStatus.text = "● TeamSpeak-tilkobling feilet"
+                    connectionStatus.setTextColor(Color.rgb(190, 55, 45))
+                    AlertDialog.Builder(this)
+                        .setTitle("TeamSpeak")
+                        .setMessage(e.localizedMessage ?: e.javaClass.simpleName)
+                        .setPositiveButton("OK", null).show()
+                })
             }
-
-            override fun onChannels(channels: List<MumbleClient.Channel>) {
-                runOnUiThread {
-                    this@MainActivity.channels = channels
-                    updateActiveChannelLabel()
-                    renderChannels()
-                }
-            }
-
-            override fun onActiveChannel(channelId: Int) {
-                runOnUiThread {
-                    activeChannelId = channelId
-                    updateActiveChannelLabel()
-                    renderChannels()
-                }
-            }
-
-            override fun onError(message: String) {
-                runOnUiThread {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Mumble-tilkobling")
-                        .setMessage(message)
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
-            }
-        })
-        mumble?.connect()
+        }
     }
 
     private fun updateActiveChannelLabel() {
@@ -396,7 +220,6 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)
-        checkForUpdates(manual = false)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -415,7 +238,7 @@ class MainActivity : Activity() {
 
         val titleBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(text("OktoDrive", 28f, navy, true))
+            addView(text("OktoDrive TS", 28f, navy, true))
             addView(
                 text("●  Ikke tilkoblet", 17f, Color.rgb(190, 55, 45)).also {
                     connectionStatus = it
@@ -435,34 +258,9 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(4), dp(14), dp(4))
             setOnClickListener { anchor ->
                 PopupMenu(this@MainActivity, anchor).apply {
-                    menu.add("Se etter oppdatering")
-                    menu.add("Glem lagret serversertifikat")
-                    menu.add("Om OktoDrive")
-                    setOnMenuItemClickListener { item ->
-                        when (item.title.toString()) {
-                            "Se etter oppdatering" -> checkForUpdates(manual = true)
-                            "Glem lagret serversertifikat" -> {
-                                val host = prefs.getString("host", "") ?: ""
-                                val port = prefs.getString("port", "64738") ?: "64738"
-                                val pinKey = "cert_sha256_${host.lowercase()}:$port"
-                                AlertDialog.Builder(this@MainActivity)
-                                    .setTitle("Glem serversertifikat?")
-                                    .setMessage(
-                                        "Dette fjerner den lagrede sikkerhetskontrollen for $host:$port. " +
-                                            "Gjør det bare hvis serveradministrator har bekreftet sertifikatendringen."
-                                    )
-                                    .setNegativeButton("Avbryt", null)
-                                    .setPositiveButton("Glem") { _, _ ->
-                                        prefs.edit().remove(pinKey).apply()
-                                    }
-                                    .show()
-                            }
-                            "Om OktoDrive" -> Toast.makeText(
-                                this@MainActivity,
-                                "OktoDrive – tidlig utviklerversjon",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                    menu.add("Om OktoDrive TS")
+                    setOnMenuItemClickListener {
+                        Toast.makeText(this@MainActivity, "TeamSpeak-test – lyd er ikke aktivert", Toast.LENGTH_SHORT).show()
                         true
                     }
                     show()
@@ -479,21 +277,21 @@ class MainActivity : Activity() {
 
         val (addressBox, addressInput) = field(
             "Adresse",
-            prefs.getString("host", "") ?: "",
-            hint = "mumble.example.no"
+            prefs.getString("host", TeamSpeakTestProfile().host) ?: TeamSpeakTestProfile().host,
+            hint = "ts.example.no"
         )
         serverCard.addView(addressBox)
         serverCard.addView(spacer(10))
 
         val (portBox, portInput) = field(
-            "Port (standard: 64738)",
-            prefs.getString("port", "64738") ?: "64738"
+            "Port (standard: 9987)",
+            prefs.getString("port", "9987") ?: "9987"
         )
         portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         serverCard.addView(portBox)
         serverCard.addView(spacer(10))
 
-        val (nameBox, nameInput) = field("Navn", prefs.getString("name", "") ?: "")
+        val (nameBox, nameInput) = field("Navn", prefs.getString("name", TeamSpeakTestProfile().nickname) ?: TeamSpeakTestProfile().nickname)
         serverCard.addView(nameBox)
         serverCard.addView(spacer(10))
 
@@ -506,41 +304,8 @@ class MainActivity : Activity() {
         serverCard.addView(passwordBox)
         serverCard.addView(spacer(12))
 
-        val testButton = Button(this).apply {
-            text = "🔗   TEST SERVERFORBINDELSE"
-            textSize = 16f
-            minHeight = dp(58)
-            setTextColor(Color.WHITE)
-            background = rounded(blue, 12)
-        }
-        testButton.setOnClickListener {
-            val host = addressInput.text.toString().trim()
-            val port = portInput.text.toString().toIntOrNull()
-            val name = nameInput.text.toString().trim()
-            if (host.isBlank() || port == null || port !in 1..65535 || name.isBlank()) {
-                AlertDialog.Builder(this)
-                    .setMessage("Fyll inn serveradresse, gyldig port og brukernavn.")
-                    .setPositiveButton("OK", null)
-                    .show()
-            } else {
-                prefs.edit()
-                    .putString("host", host)
-                    .putString("port", port.toString())
-                    .putString("name", name)
-                    .apply()
-                testServer(host, port, connectionStatus, testButton)
-            }
-        }
-        serverCard.addView(
-            testButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
         connectButton = Button(this).apply {
-            text = "KOBLE TIL MUMBLE"
+            text = "KOBLE TIL TEAMSPEAK"
             textSize = 16f
             minHeight = dp(58)
             setTextColor(Color.WHITE)
@@ -548,7 +313,13 @@ class MainActivity : Activity() {
         }
         connectButton.setOnClickListener {
             if (mumbleConnected) {
-                mumble?.disconnect()
+                ts?.close()
+                ts = null
+                mumbleConnected = false
+                connectionStatus.text = "● Ikke tilkoblet"
+                connectionStatus.setTextColor(Color.rgb(190, 55, 45))
+                connectButton.text = "KOBLE TIL TEAMSPEAK"
+                renderChannels()
             } else {
                 val host = addressInput.text.toString().trim()
                 val port = portInput.text.toString().toIntOrNull()
@@ -564,7 +335,7 @@ class MainActivity : Activity() {
                         .putString("port", port.toString())
                         .putString("name", name)
                         .apply()
-                    startMumble(host, port, name, passwordInput.text.toString())
+                    startTeamSpeak(host, port, name, passwordInput.text.toString())
                 }
             }
         }
@@ -614,7 +385,7 @@ class MainActivity : Activity() {
         channelCard.addView(spacer(12))
         channelCard.addView(
             text(
-                "ⓘ  Kanalbytte er aktivt. Lyd og PTT er ikke implementert ennå.",
+                "ⓘ  Test av TeamSpeak-innlogging og kanalliste. Lyd, kanalbytte og PTT er ikke aktivert ennå.",
                 13f,
                 muted
             )
