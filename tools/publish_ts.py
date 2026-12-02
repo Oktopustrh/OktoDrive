@@ -1,0 +1,43 @@
+import hashlib, json, os, re, subprocess, tempfile
+from pathlib import Path
+
+apk, = Path("app/build/outputs/apk/debug").glob("*.apk")
+sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
+badging = subprocess.check_output([str(sdk/"aapt"),"dump","badging",str(apk)],text=True)
+p = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",badging)
+minimum = re.search(r"sdkVersion:'(\d+)'",badging)
+assert p and minimum and p[1]=="no.oktodrive.ts", "Unexpected application ID"
+cert = subprocess.check_output([str(sdk/"apksigner"),"verify","--print-certs",str(apk)],text=True)
+signers = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)",cert)
+assert len(signers)==1
+repo = os.environ["GITHUB_REPOSITORY"]
+tag = "ts-"+p[3]
+assert re.fullmatch(r"ts-[0-9.]+",tag)
+name = "OktoDrive-TS-"+p[3]+".apk"
+metadata = dict(applicationId=p[1],versionCode=int(p[2]),versionName=p[3],minSdk=int(minimum[1]),certificateSha256=signers[0].lower(),sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),downloadUrl=f"https://github.com/{repo}/releases/download/{tag}/{name}",sourceCommit=os.environ["GITHUB_SHA"])
+def gh(*args,check=True):
+    return subprocess.run(["gh",*args],check=check,capture_output=True,text=True)
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d)
+    prior=gh("release","view","ts-latest","--repo",repo,check=False)
+    if prior.returncode==0:
+        gh("release","download","ts-latest","--pattern","update-ts.json","--dir",d,"--repo",repo)
+        old=json.loads((root/"update-ts.json").read_text())
+        assert old["applicationId"]==metadata["applicationId"]
+        assert old["certificateSha256"]==metadata["certificateSha256"],"Signing key changed"
+        if old["versionCode"]>=metadata["versionCode"]:
+            print("No newer versionCode; leaving published release intact")
+            raise SystemExit(0)
+    elif "release not found" not in prior.stderr.lower():
+        raise RuntimeError("Could not verify previous release: "+prior.stderr)
+    (root/"update-ts.json").write_text(json.dumps(metadata,indent=2))
+    (root/name).write_bytes(apk.read_bytes())
+    if gh("release","view",tag,"--repo",repo,check=False).returncode!=0:
+        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","TeamSpeak test variant. Android confirmation required.","--latest=false","--repo",repo)
+    else:
+        raise RuntimeError("Version release already exists; increase versionCode")
+    if prior.returncode!=0:
+        gh("release","create","ts-latest",str(root/"update-ts.json"),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS update channel","--notes","Manifest points to a versioned APK.","--latest=false","--repo",repo)
+    else:
+        gh("release","upload","ts-latest",str(root/"update-ts.json"),"--clobber","--repo",repo)
+    print("Published",metadata["versionName"])
