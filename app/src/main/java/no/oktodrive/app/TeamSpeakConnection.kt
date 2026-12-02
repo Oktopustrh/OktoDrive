@@ -19,9 +19,32 @@ internal class TeamSpeakConnection(context: Context) {
     }
     @Synchronized fun diagnostics(): String = trace.joinToString("\n")
     private var socket: LocalTeamspeakClientSocket? = null
+    data class Channel(val id: Int, val name: String)
+    data class Snapshot(val channels: List<Channel>, val activeId: Int?, val users: List<String>, val warning: String? = null)
+
+    private fun snapshot(client: LocalTeamspeakClientSocket): Snapshot {
+        val channels = client.listChannels().map { Channel(it.id, it.name) }
+        val users = runCatching { client.listClients().toList() }
+        val active = users.getOrNull()?.firstOrNull { it.id == client.clientId }?.channelId
+        return Snapshot(channels, active, users.getOrNull()?.filter { it.channelId == active }?.map { it.nickname } ?: emptyList(), if (users.isFailure) "Brukerliste ikke tilgjengelig" else null)
+    }
+
+    fun switchChannel(id: Int, result: (Result<Snapshot>) -> Unit) {
+        worker.execute {
+            result(runCatching {
+                val client = checkNotNull(socket) { "Ikke tilkoblet" }
+                client.joinChannel(id, "")
+                snapshot(client)
+            })
+        }
+    }
+
+    fun refresh(result: (Result<Snapshot>) -> Unit) {
+        worker.execute { result(runCatching { snapshot(checkNotNull(socket)) }) }
+    }
 
     fun connect(profile: TeamSpeakTestProfile, password: String,
-                result: (Result<List<String>>) -> Unit) {
+                result: (Result<Snapshot>) -> Unit) {
         worker.execute {
             val outcome = runCatching {
                 socket?.close()
@@ -86,8 +109,8 @@ internal class TeamSpeakConnection(context: Context) {
                         Thread.interrupted()
                     }
                     note("Handshake completed; requesting channels")
-                    val channels = client.listChannels().map { it.toString() }
-                    note("Channels received: ${channels.size}")
+                    val channels = snapshot(client)
+                    note("Channels received: ${channels.channels.size}")
                     socket = client
                     channels
                 } catch (e: Exception) {
