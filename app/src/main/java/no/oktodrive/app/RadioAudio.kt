@@ -13,6 +13,18 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val incoming = ArrayBlockingQueue<Frame>(64)
     private val outgoing = ArrayBlockingQueue<ByteArray>(8)
     private val rx = AtomicLong()
+    @Volatile private var speaker: Pair<Int, Long>? = null
+    @Volatile var gain = 1f
+    fun voiceStatus(): Pair<Int, Long>? = speaker
+    fun isTransmitting() = talking
+    private fun amplify(buf: java.nio.ByteBuffer, offset: Int, size: Int) {
+        val g = gain
+        if (g == 1f) return
+        val pcm = buf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in offset until offset + size - 1 step 2) {
+            pcm.putShort(i, (pcm.getShort(i) * g).toInt().coerceIn(-32768,32767).toShort())
+        }
+    }
     private val tx = AtomicLong()
     @Volatile private var running = false
     @Volatile private var talking = false
@@ -35,6 +47,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         running = true
         socket.setVoiceHandler { packet ->
             if (running && packet.codecData.isNotEmpty()) {
+                speaker = packet.clientId to android.os.SystemClock.elapsedRealtime()
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
                 if (!incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType))) {
@@ -91,6 +104,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     if (out < 0) break
                     val buf = c.getOutputBuffer(out)
                     if (buf != null && info.size > 0 && !talking) {
+                        amplify(buf, info.offset, info.size)
                         buf.position(info.offset); buf.limit(info.offset + info.size)
                         track?.write(buf, info.size, AudioTrack.WRITE_NON_BLOCKING)
                     }
@@ -101,7 +115,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         finally { runCatching { codec?.release() }; runCatching { track?.release() } }
     }
     @Synchronized fun press(): Boolean {
-        if (!running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") return false
+        if (!running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         outgoing.clear(); talking = true; val token = ++generation
         captureThread = Thread({ capture(token) }, "TS-capture").apply { start() }
         log("PTT pressed")
