@@ -50,7 +50,98 @@ class MainActivity : Activity() {
     private val muted = Color.rgb(88, 112, 145)
     private val disabledText = Color.rgb(150, 164, 184)
 
-    private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/latest"
+    private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
+    private val hardwareStates = listOf("ptt","up","down","mute").associateWith { HardwareButtonState() }
+    private var learnAction: String? = null
+    private var learnDialog: AlertDialog? = null
+    private var learnedDown: HardwareButton? = null
+    private fun binding(action: String): HardwareButton? {
+        val code = prefs.getInt("ts_button_${action}_code", -1)
+        val scan = prefs.getInt("ts_button_${action}_scan", -1)
+        return if (code == -2) null else if (code >= 0 && scan >= 0) HardwareButton(code,scan) else if (Tm7PlusButtons.isDevice(android.os.Build.MODEL)) Tm7PlusButtons.bindings[action] else null
+    }
+    private fun saveBinding(action: String, key: HardwareButton) {
+        val e = prefs.edit()
+        for (other in hardwareStates.keys) if (other != action && binding(other) == key) {
+            e.putInt("ts_button_${other}_code", -2).putInt("ts_button_${other}_scan", -2)
+        }
+        e.putInt("ts_button_${action}_code",key.keyCode).putInt("ts_button_${action}_scan",key.scanCode).apply()
+    }
+    private fun stopHardwarePtt() {
+        hardwareStates.values.forEach { it.release() }
+        ts?.releasePtt()
+        if (::pttButton.isInitialized) {
+            pttButton.text = "HOLD INNE FOR Å SNAKKE"
+            pttButton.background = rounded(blue,12)
+        }
+    }
+    private fun startRadioPtt() {
+        if (ts?.connected() != true || tsBusy) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),902)
+        } else if (ts?.pressPtt() == true) {
+            pttButton.text = "SENDER – SLIPP FOR Å LYTTE"
+            pttButton.background = rounded(Color.rgb(190,55,45),12)
+        }
+    }
+    private fun toggleRadioMute() {
+        mutedSpeaker = !mutedSpeaker
+        ts?.setVolume(if (mutedSpeaker) 0f else volumeGain)
+        if (::muteButton.isInitialized) muteButton.text = if (mutedSpeaker) "Slå på høyttaler" else "Demp høyttaler"
+    }
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val action = learnAction
+        if (action != null) {
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) learnedDown = HardwareButton(event.keyCode,event.scanCode)
+            if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled && learnedDown?.matches(event.keyCode,event.scanCode) == true) {
+                val key = learnedDown!!
+                saveBinding(action,key)
+                ts?.logUi("Learned hardware action=$action key=${key.keyCode} scan=${key.scanCode}")
+                learnDialog?.dismiss()
+                Toast.makeText(this,"Knapp lagret: $action (${key.keyCode}/${key.scanCode})",Toast.LENGTH_SHORT).show()
+            }
+            return true
+        }
+        if (setupPanelOrConnecting()) return super.dispatchKeyEvent(event)
+        for ((name,state) in hardwareStates) {
+            if (binding(name)?.matches(event.keyCode,event.scanCode) != true) continue
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && state.press(event.repeatCount)) {
+                ts?.logUi("Hardware down action=$name key=${event.keyCode} scan=${event.scanCode}")
+                if (name == "ptt") startRadioPtt()
+            }
+            if (event.action == android.view.KeyEvent.ACTION_UP && state.release()) {
+                ts?.logUi("Hardware up action=$name cancelled=${event.isCanceled}")
+                if (name == "ptt") stopHardwarePtt()
+                else if (!event.isCanceled) when (name) { "up" -> browseChannel(1); "down" -> browseChannel(-1); "mute" -> toggleRadioMute() }
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+    private fun setupPanelOrConnecting() = connecting || !::setupPanel.isInitialized || setupPanel.visibility == View.VISIBLE || ts?.connected() != true
+    private fun configureButtons() {
+        stopHardwarePtt()
+        val actions = listOf("ptt","up","down","mute")
+        val labels = listOf("PTT – snakk","Kanal opp","Kanal ned","Høyttaler av/på")
+        AlertDialog.Builder(this).setTitle("Radioknapper")
+            .setItems(labels.mapIndexed { i,label -> "$label: " + (binding(actions[i])?.let { "${it.keyCode}/${it.scanCode}" } ?: "Ikke satt") }.toTypedArray()) { _,i ->
+                learnAction = actions[i]; learnedDown = null
+                learnDialog = AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Trykk og slipp radioknappen. Ingen tale sendes under innlæring.")
+                    .setNegativeButton("Avbryt",null).create().apply {
+                        setOnKeyListener { _,_,event -> if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) false else this@MainActivity.dispatchKeyEvent(event) }
+                        setOnDismissListener { learnAction = null; learnedDown = null; learnDialog = null }
+                        show()
+                    }
+            }.setNeutralButton("TM-7 Plus") { _,_ ->
+                Tm7PlusButtons.bindings.forEach { (action,key) -> saveBinding(action,key) }
+                Toast.makeText(this,"TM-7 Plus-knapper lagret",Toast.LENGTH_SHORT).show()
+            }.setNegativeButton("Lukk",null).show()
+    }
+    private lateinit var muteButton: Button
+    private fun checkForUpdates() {
+        UpdateInstaller(this, releaseApi).check()
+    }
 
     override fun onDestroy() {
         refreshHandler.removeCallbacksAndMessages(null)
@@ -62,13 +153,13 @@ class MainActivity : Activity() {
     private var ts: TeamSpeakConnection? = null
     private lateinit var pttButton: Button
     override fun onPause() {
-        ts?.releasePtt()
+        stopHardwarePtt()
         if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE"
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) { ts?.releasePtt(); if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE" }
+        if (!hasFocus) { stopHardwarePtt(); if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE" }
     }
     private var connecting = false
     private var sessionProfile: TeamSpeakTestProfile? = null
@@ -169,7 +260,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.4-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.5-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -518,13 +609,17 @@ class MainActivity : Activity() {
                     menu.add("Oppsett / tilkobling")
                     menu.add("Velg kanal")
                     menu.add("Tilkoblingslogg")
+                    menu.add("Radioknapper")
+                    menu.add("Sjekk oppdatering")
                     menu.add("Om OktoDrive TS")
                     setOnMenuItemClickListener { item ->
                         when (item.title.toString()) {
                             "Oppsett / tilkobling" -> toggleSetup()
                             "Velg kanal" -> showChannelPicker()
                             "Tilkoblingslogg" -> showDiagnostics()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.4", Toast.LENGTH_SHORT).show()
+                            "Radioknapper" -> configureButtons()
+                            "Sjekk oppdatering" -> checkForUpdates()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.5", Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
@@ -671,7 +766,7 @@ class MainActivity : Activity() {
             )
         )
 
-        channelCard.addView(Button(this).apply { text = "Demp høyttaler"; setOnClickListener { mutedSpeaker = !mutedSpeaker; ts?.setVolume(if (mutedSpeaker) 0f else volumeGain); text = if (mutedSpeaker) "Slå på høyttaler" else "Demp høyttaler" } })
+        channelCard.addView(Button(this).apply { muteButton = this; text = "Demp høyttaler"; setOnClickListener { toggleRadioMute() } })
         val gainLabel = text("Mottaksvolum: 100 %", 15f, navy)
         channelCard.addView(gainLabel)
         channelCard.addView(android.widget.SeekBar(this).apply { max = 200; progress = 100; setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
@@ -690,6 +785,7 @@ class MainActivity : Activity() {
 
         logoutButton = Button(this).apply { text = "LOGG AV"; isEnabled = false; setOnClickListener { logout() } }
         channelCard.addView(logoutButton)
+        channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } })
         root.addView(channelCard)
     }
 }
