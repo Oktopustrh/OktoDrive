@@ -18,13 +18,23 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     fun voiceStatus(): Pair<Int, Long>? = speaker
     fun clearSpeaker() { speaker = null; incoming.clear() }
     fun isTransmitting() = talking
-    private fun amplify(buf: java.nio.ByteBuffer, offset: Int, size: Int) {
+    private var pcmScratch = ByteArray(8192)
+    private fun writePcm(track: AudioTrack, buf: java.nio.ByteBuffer, offset: Int, size: Int) {
+        val source = buf.duplicate()
+        source.position(offset); source.limit(offset + size)
         val g = gain
-        if (g == 1f) return
-        val pcm = buf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        for (i in offset until offset + size - 1 step 2) {
-            pcm.putShort(i, (pcm.getShort(i) * g).toInt().coerceIn(-32768,32767).toShort())
+        val written = if (g == 1f) {
+            track.write(source, size, AudioTrack.WRITE_NON_BLOCKING)
+        } else {
+            if (pcmScratch.size < size) pcmScratch = ByteArray(size)
+            source.get(pcmScratch, 0, size)
+            val pcm = java.nio.ByteBuffer.wrap(pcmScratch).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until size - 1 step 2) {
+                pcm.putShort(i, (pcm.getShort(i) * g).toInt().coerceIn(-32768,32767).toShort())
+            }
+            track.write(pcmScratch, 0, size, AudioTrack.WRITE_NON_BLOCKING)
         }
+        check(written >= 0) { "AudioTrack write=$written" }
     }
     private val tx = AtomicLong()
     @Volatile private var running = false
@@ -58,7 +68,15 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             }
         }
         socket.setMicrophone(this)
-        playbackThread = Thread({ play() }, "TS-playback").apply { start() }
+        playbackThread = Thread({
+            while (running && !Thread.currentThread().isInterrupted) {
+                play()
+                if (running) {
+                    log("RX restarting playback after decoder/track failure")
+                    try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                }
+            }
+        }, "TS-playback").apply { start() }
     }
     private fun format(channels: Int) = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, channels)
     private fun decoder(channels: Int): MediaCodec {
@@ -103,16 +121,16 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 while (running) {
                     val out = c.dequeueOutputBuffer(info, 0)
                     if (out < 0) break
-                    val buf = c.getOutputBuffer(out)
-                    if (buf != null && info.size > 0 && !talking) {
-                        amplify(buf, info.offset, info.size)
-                        buf.position(info.offset); buf.limit(info.offset + info.size)
-                        track?.write(buf, info.size, AudioTrack.WRITE_NON_BLOCKING)
-                    }
-                    c.releaseOutputBuffer(out,false)
+                    try {
+                        val buf = c.getOutputBuffer(out)
+                        val outputTrack = track
+                        if (buf != null && outputTrack != null && info.size > 0 && !talking) {
+                            writePcm(outputTrack, buf, info.offset, info.size)
+                        }
+                    } finally { c.releaseOutputBuffer(out,false) }
                 }
             }
-        } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}") }
+        } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}; ${e.stackTrace.firstOrNull()}") }
         finally { runCatching { codec?.release() }; runCatching { track?.release() } }
     }
     @Synchronized fun press(): Boolean {
