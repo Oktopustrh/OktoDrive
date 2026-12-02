@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 26; targetSdk = 35; versionCode = 1008; versionName = "0.1.8" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 26; targetSdk = 35; versionCode = 1009; versionName = "0.1.9" }
     val signingPath = System.getenv("OKTODRIVE_KEYSTORE_PATH")
     if (!signingPath.isNullOrBlank()) {
         signingConfigs {
