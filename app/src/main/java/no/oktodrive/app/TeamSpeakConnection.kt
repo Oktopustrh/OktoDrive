@@ -14,11 +14,16 @@ internal class TeamSpeakConnection(private val context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     private val trace = mutableListOf<String>()
     private val started = android.os.SystemClock.elapsedRealtime()
+    private val sessionId = java.util.UUID.randomUUID().toString()
+    @Volatile private var sensitivePassword = ""
     @Synchronized private fun note(message: String) {
         if (trace.size >= 5000) trace.removeAt(0)
-        trace.add("+${android.os.SystemClock.elapsedRealtime() - started} ms [${Thread.currentThread().name}] state=${socket?.state ?: "NONE"}: $message")
+        val safe = if (sensitivePassword.isBlank()) message else message.replace(sensitivePassword, "[redacted]")
+        val line = "+${android.os.SystemClock.elapsedRealtime() - started} ms [${Thread.currentThread().name}] state=${socket?.state ?: "NONE"}: $safe"
+        trace.add(line)
+        DiagnosticJournal.write(context, "session=$sessionId $line")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.6 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.7 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
@@ -212,6 +217,7 @@ internal class TeamSpeakConnection(private val context: Context) {
 
     fun connect(profile: TeamSpeakTestProfile, password: String,
                 result: (Result<Snapshot>) -> Unit) {
+        sensitivePassword = password
         worker.execute {
             val outcome = runCatching {
                 socket?.close()
