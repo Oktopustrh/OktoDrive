@@ -43,11 +43,11 @@ class MainActivity : Activity() {
     private var channels: List<MumbleClient.Channel> = emptyList()
     private var activeChannelId: Int? = null
 
-    private val navy = Color.rgb(10, 49, 105)
-    private val blue = Color.rgb(25, 118, 210)
-    private val paleBlue = Color.rgb(235, 246, 255)
-    private val border = Color.rgb(199, 214, 232)
-    private val muted = Color.rgb(88, 112, 145)
+    private val navy = Color.rgb(239, 242, 246)
+    private val blue = Color.rgb(49, 104, 165)
+    private val paleBlue = Color.rgb(32, 32, 32)
+    private val border = Color.rgb(82, 86, 91)
+    private val muted = Color.rgb(190, 200, 211)
     private val disabledText = Color.rgb(150, 164, 184)
 
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
@@ -189,6 +189,7 @@ class MainActivity : Activity() {
         refreshHandler.removeCallbacksAndMessages(null)
         ts?.close()
         ts = null
+        DiagnosticJournal.write(this, "APP destroy")
         super.onDestroy()
     }
 
@@ -197,6 +198,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         stopHardwarePtt()
         if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE"
+        DiagnosticJournal.write(this, "APP pause")
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -221,6 +223,7 @@ class MainActivity : Activity() {
         previousLogs = (previousLogs + "\n--- SESSION ---\n" + client.diagnostics()).takeLast(400000)
     }
     private fun logout() {
+        DiagnosticJournal.write(this, "APP manual logout")
         sessionProfile = null
         sessionPassword = ""
         reconnecting = false
@@ -287,6 +290,33 @@ class MainActivity : Activity() {
             }
         }, delay)
     }
+    private fun passwordKey(): javax.crypto.SecretKey {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey("oktodrive-test-password", null) as? javax.crypto.SecretKey)?.let { return it }
+        return javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
+            init(android.security.keystore.KeyGenParameterSpec.Builder("oktodrive-test-password",
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    private fun loadTestPassword(): String = BuildConfig.TEST_SERVER_PASSWORD.ifBlank {
+        runCatching {
+            val bytes = android.util.Base64.decode(prefs.getString("test_password_encrypted", "").orEmpty(), android.util.Base64.NO_WRAP)
+            require(bytes.size > 12)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, passwordKey(), javax.crypto.spec.GCMParameterSpec(128, bytes.copyOfRange(0,12)))
+            String(cipher.doFinal(bytes.copyOfRange(12,bytes.size)), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+    private fun saveTestPassword(password: String) {
+        if (BuildConfig.TEST_SERVER_PASSWORD.isNotEmpty()) return
+        runCatching {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, passwordKey())
+            prefs.edit().putString("test_password_encrypted", android.util.Base64.encodeToString(cipher.iv + cipher.doFinal(password.toByteArray(Charsets.UTF_8)), android.util.Base64.NO_WRAP)).apply()
+        }
+    }
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
 
     private var exportLog = ""
@@ -300,7 +330,7 @@ class MainActivity : Activity() {
     }
 
     private fun showDiagnostics() {
-        val log = previousLogs + "\n" + (ts?.diagnostics() ?: if (previousLogs.isBlank()) lastDiagnostics else "")
+        val log = DiagnosticJournal.read(this).ifBlank { previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics) }
         AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
@@ -308,7 +338,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.6-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.7-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -340,7 +370,7 @@ class MainActivity : Activity() {
                     setRadioEnabled(true)
                     refreshMuteUi()
                     setupPanel.visibility = View.GONE
-                    connectionStatus.setTextColor(Color.rgb(25, 130, 65))
+                    connectionStatus.setTextColor(Color.rgb(73, 210, 115))
                     connectButton.text = "KOBLE FRA"
                     channelList.removeAllViews()
                     renderTsSnapshot(names)
@@ -348,6 +378,7 @@ class MainActivity : Activity() {
                     refreshHandler.removeCallbacks(speakerTick)
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
+                    scheduleLogCheckpoint(client, 0)
                     val restore = restoreChannel
                     restoreChannel = null
                     if (restore != null && names.activeId != restore) {
@@ -448,6 +479,14 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Velg kanal").setItems(items.map { it.name }.toTypedArray()) { _, i -> selectTsChannel(items[i].id) }.show()
     }
 
+    private fun scheduleLogCheckpoint(client: TeamSpeakConnection, count: Int) {
+        refreshHandler.postDelayed({
+            if (isDestroyed || ts !== client || !client.connected()) return@postDelayed
+            client.logUi("Periodic diagnostics checkpoint ${count + 1}; elapsed=${(count + 1) * 5} min")
+            if (count == 5) client.logUi("30-minute diagnostics checkpoint")
+            scheduleLogCheckpoint(client, count + 1)
+        }, 300000L)
+    }
     private fun scheduleTsRefresh(client: TeamSpeakConnection) {
         refreshHandler.postDelayed({
             if (isDestroyed || ts !== client || !mumbleConnected) return@postDelayed
@@ -602,7 +641,7 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = rounded(Color.WHITE, 12, if (focused) blue else border, if (focused) 2 else 1)
+            background = rounded(Color.rgb(44, 44, 44), 12, if (focused) blue else border, if (focused) 2 else 1)
             addView(text(label, 14f, if (focused) blue else muted))
             addView(input)
         }
@@ -612,17 +651,18 @@ class MainActivity : Activity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), dp(18), dp(20), dp(18))
-        background = rounded(Color.WHITE, 18, Color.rgb(226, 235, 245))
+        background = rounded(Color.rgb(44, 44, 44), 18, border)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT}")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(22))
-            setBackgroundColor(Color.rgb(247, 251, 255))
+            setBackgroundColor(Color.rgb(32, 32, 32))
         }
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)
@@ -640,11 +680,11 @@ class MainActivity : Activity() {
             contentDescription = "OktoDrive-maskot i lastebil med radio"
             setPadding(0, 0, dp(8), 0)
         }
-        header.addView(mascot, LinearLayout.LayoutParams(dp(104), dp(72)))
+        header.addView(mascot, LinearLayout.LayoutParams(dp(68), dp(52)))
 
         val titleBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(text("OktoDrive TS", 28f, navy, true))
+            addView(text("OktoDrive TS", 23f, navy, true).apply { val label = android.text.SpannableString(text); label.setSpan(android.text.style.ForegroundColorSpan(Color.rgb(238,90,90)), label.length - 2, label.length, 0); text = label })
             addView(
                 text("●  Ikke tilkoblet", 17f, Color.rgb(190, 55, 45)).also {
                     connectionStatus = it
@@ -677,7 +717,7 @@ class MainActivity : Activity() {
                             "Tilkoblingslogg" -> showDiagnostics()
                             "Radioknapper" -> configureButtons()
                             "Sjekk oppdatering" -> checkForUpdates()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.6", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.7", Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
@@ -691,65 +731,38 @@ class MainActivity : Activity() {
 
         val serverCard = card()
         setupPanel = serverCard
-        serverCard.addView(text("⚙  Serverinnstillinger", 22f, navy, true))
+        serverCard.addView(text("Testpålogging", 22f, navy, true))
         serverCard.addView(spacer(14))
 
-        val (addressBox, addressInput) = field(
-            "Adresse",
-            prefs.getString("host", TeamSpeakTestProfile().host) ?: TeamSpeakTestProfile().host,
-            hint = "ts.example.no"
-        )
-        serverCard.addView(addressBox)
-        serverCard.addView(spacer(10))
-
-        val (portBox, portInput) = field(
-            "Port (standard: 9987)",
-            prefs.getString("port", "9987") ?: "9987"
-        )
-        portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        serverCard.addView(portBox)
-        serverCard.addView(spacer(10))
-
-        val (nameBox, nameInput) = field("Navn", prefs.getString("name", "") ?: "")
+        val (nameBox, nameInput) = field("Fullt navn", prefs.getString("name", "").orEmpty().replace(Regex("(?i)\\s*\\(Test\\)$"), ""), "Fornavn Etternavn")
         serverCard.addView(nameBox)
         serverCard.addView(spacer(10))
-
-        val (passwordBox, passwordInput) = field(
-            "Serverpassord (om nødvendig)",
-            value = BuildConfig.TEST_SERVER_PASSWORD,
-            hint = "Serverpassord"
-        )
-        passwordInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or
-            android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        serverCard.addView(text("Testnavnet får automatisk (Test). Tilgang godkjennes av OktoAccess.", 14f, muted))
+        val (passwordBox, passwordInput) = field("Testpassord", value = loadTestPassword(), hint = "Kun første gang")
+        passwordInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        passwordBox.visibility = if (BuildConfig.TEST_SERVER_PASSWORD.isEmpty()) View.VISIBLE else View.GONE
         serverCard.addView(passwordBox)
-        serverCard.addView(spacer(12))
 
         connectButton = Button(this).apply {
             text = "KOBLE TIL TEAMSPEAK"
             textSize = 16f
             minHeight = dp(58)
             setTextColor(Color.WHITE)
-            background = rounded(navy, 12)
+            background = rounded(blue, 12)
         }
         connectButton.setOnClickListener {
             if (mumbleConnected || reconnecting || connecting) {
                 logout()
             } else {
-                val host = addressInput.text.toString().trim()
-                val port = portInput.text.toString().toIntOrNull()
-                val name = nameInput.text.toString().trim()
-                if (host.isBlank() || port == null || port !in 1..65535 || name.isBlank()) {
-                    AlertDialog.Builder(this)
-                        .setMessage("Fyll inn serveradresse, port og brukernavn.")
-                        .setPositiveButton("OK", null)
-                        .show()
+                val name = nameInput.text.toString().trim().replace(Regex("(?i)\\s*\\(Test\\)$"), "").trim()
+                val password = passwordInput.text.toString()
+                if (name.isBlank() || name.length > 24 || password.isBlank()) {
+                    AlertDialog.Builder(this).setMessage("Skriv fullt navn (maks 24 tegn) og eventuelt testpassord.").setPositiveButton("OK", null).show()
                 } else {
-                    prefs.edit()
-                        .putString("host", host)
-                        .putString("port", port.toString())
-                        .putString("name", name)
-                        .apply()
-                    startTeamSpeak(host, port, name, passwordInput.text.toString())
+                    prefs.edit().putString("name", name).apply()
+                    saveTestPassword(password)
+                    val profile = TeamSpeakTestProfile()
+                    startTeamSpeak(profile.host, profile.port, "$name (Test)", password)
                 }
             }
         }
@@ -846,5 +859,6 @@ class MainActivity : Activity() {
         channelCard.addView(logoutButton)
         channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } })
         root.addView(channelCard)
+        if (nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()) root.post { if (!isDestroyed && !connecting && ts == null) connectButton.performClick() }
     }
 }

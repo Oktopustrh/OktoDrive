@@ -50,7 +50,7 @@ jobs:
           fi
       - name: Build debug APK
         env:
-          OKTODRIVE_TS_TEST_PASSWORD: ${{ secrets.OKTODRIVE_TS_TEST_PASSWORD }}
+          OKTODRIVE_TS_TEST_PASSWORD: ""
           OKTODRIVE_STORE_PASSWORD: ${{ secrets.OKTODRIVE_STORE_PASSWORD }}
           OKTODRIVE_KEY_ALIAS: ${{ secrets.OKTODRIVE_KEY_ALIAS }}
           OKTODRIVE_KEY_PASSWORD: ${{ secrets.OKTODRIVE_KEY_PASSWORD }}
