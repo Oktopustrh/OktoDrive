@@ -27,6 +27,37 @@ internal object DiagnosticJournal {
             }
         }
     }
+    // Queue upload after all preceding journal writes, not before them.
+    fun requestUpload(context: Context) {
+        val app = context.applicationContext
+        worker.execute { RemoteDiagnostics.request(app) }
+    }
+    @Synchronized fun installCrashHandler(context: Context) {
+        if (crashInstalled) return
+        crashInstalled = true
+        val app = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} CRASH type=${error.javaClass.name} stack=${error.stackTrace.take(12).joinToString(" | ")}\n"
+                File(app.noBackupFilesDir, "ts-crash.pending").appendText(line)
+            }
+            previous?.uncaughtException(thread, error) ?: android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        val pending = File(app.noBackupFilesDir, "ts-crash.pending")
+        if (pending.exists()) {
+            worker.execute {
+                runCatching {
+                    val report = pending.readText()
+                    File(app.noBackupFilesDir, "ts-diagnostics.log").appendText(report)
+                    RemoteDiagnostics.append(app, report)
+                    pending.delete()
+                }
+                RemoteDiagnostics.request(app)
+            }
+        }
+    }
+    private var crashInstalled = false
     fun read(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
         .joinToString("\n") { name -> runCatching { File(context.noBackupFilesDir, name).readText() }.getOrDefault("") }
 }

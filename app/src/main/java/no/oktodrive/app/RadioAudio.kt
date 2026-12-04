@@ -2,6 +2,7 @@ package no.oktodrive.app
 
 import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import com.github.manevolent.ts3j.audio.Microphone
@@ -18,6 +19,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val rx = AtomicLong()
     @Volatile private var speaker: Pair<Int, Long>? = null
     @Volatile var gain = 1f
+    @Volatile var rxAgc = true
+    @Volatile var txAgc = true
+    private var rxLevelGain = 1f
+    private var rxLevelFrames = 0
     fun voiceStatus(): Pair<Int, Long>? = speaker
     fun clearSpeaker() { speaker = null; incoming.clear() }
     fun isTransmitting() = talking
@@ -25,15 +30,27 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private fun writePcm(track: AudioTrack, buf: java.nio.ByteBuffer, offset: Int, size: Int) {
         val source = buf.duplicate()
         source.position(offset); source.limit(offset + size)
-        val g = gain
-        val written = if (g == 1f) {
+        val manual = gain
+        val written = if (manual == 1f && !rxAgc) {
             track.write(source, size, AudioTrack.WRITE_NON_BLOCKING)
         } else {
             if (pcmScratch.size < size) pcmScratch = ByteArray(size)
             source.get(pcmScratch, 0, size)
             val pcm = java.nio.ByteBuffer.wrap(pcmScratch).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            var peak = 1
+            var squares = 0.0
             for (i in 0 until size - 1 step 2) {
-                pcm.putShort(i, (pcm.getShort(i) * g).toInt().coerceIn(-32768,32767).toShort())
+                val sample = pcm.getShort(i).toInt()
+                peak = maxOf(peak, kotlin.math.abs(sample))
+                squares += sample.toDouble() * sample
+            }
+            val rms = kotlin.math.sqrt(squares / maxOf(1, size / 2))
+            val target = if (rxAgc && rms > 350) (4200.0 / rms).toFloat().coerceIn(0.5f, 3f) else 1f
+            rxLevelGain += (target - rxLevelGain) * if (target < rxLevelGain) 0.25f else 0.025f
+            val g = minOf(manual * (if (rxAgc) rxLevelGain else 1f), 30000f / peak)
+            if (++rxLevelFrames % 250 == 0) log("RX level rms=${rms.toInt()} peak=$peak gain=$g agc=$rxAgc")
+            for (i in 0 until size - 1 step 2) {
+                pcm.putShort(i, (pcm.getShort(i) * g).toInt().coerceIn(-30000,30000).toShort())
             }
             track.write(pcmScratch, 0, size, AudioTrack.WRITE_NON_BLOCKING)
         }
@@ -110,7 +127,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                         .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                         .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(48000,mask,AudioFormat.ENCODING_PCM_16BIT), 7680)).setTransferMode(AudioTrack.MODE_STREAM).build()
-                    track.play(); sender = frame.sender; channels = count
+                    track.play(); sender = frame.sender; channels = count; rxLevelGain = 1f
                     log("RX decoder started channels=$count sender=$sender")
                 }
                 val c = codec ?: continue
@@ -160,6 +177,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private fun capture(token: Int) {
         var echoCanceler: AudioEffect? = null
         var noiseSuppressor: AudioEffect? = null
+        var agc: AudioEffect? = null
         var record: AudioRecord? = null
         var encoder: MediaCodec? = null
         try {
@@ -177,7 +195,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sessionId) else null
             }
             if (!talking || token != generation || !running) return
+            if (txAgc) agc = enableMicEffect("automatic gain control") {
+                if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
+            }
             record.startRecording(); log("Microphone started")
+            var levelFrames = 0
+            var txLevelGain = 1f
             val pcm = ByteArray(1920)
             var pts = 0L
             val info = MediaCodec.BufferInfo()
@@ -189,6 +212,21 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     filled += n
                 }
                 if (filled != pcm.size || !talking || token != generation) break
+                val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                var peak = 1
+                var squares = 0.0
+                for (i in 0 until pcm.size step 2) {
+                    val sample = samples.getShort(i).toInt()
+                    peak = maxOf(peak, kotlin.math.abs(sample))
+                    squares += sample.toDouble() * sample
+                }
+                val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
+                val nativeAgc = runCatching { agc?.enabled == true }.getOrDefault(false)
+                val target = if (txAgc && !nativeAgc && rms > 450) (3800.0 / rms).toFloat().coerceIn(0.5f, 2f) else 1f
+                txLevelGain += (target - txLevelGain) * if (target < txLevelGain) 0.25f else 0.025f
+                val scale = minOf(if (txAgc && !nativeAgc) txLevelGain else 1f, 30000f / peak)
+                for (i in 0 until pcm.size step 2) samples.putShort(i, (samples.getShort(i) * scale).toInt().coerceIn(-30000,30000).toShort())
+                if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak gain=$scale nativeAgc=$nativeAgc")
                 val index = encoder.dequeueInputBuffer(10000)
                 if (index >= 0) {
                     encoder.getInputBuffer(index)?.apply { clear(); put(pcm) }
@@ -209,6 +247,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally {
             runCatching { record?.stop() }
+            runCatching { agc?.release() }
             runCatching { noiseSuppressor?.release() }
             runCatching { echoCanceler?.release() }
             runCatching { record?.release() }

@@ -73,7 +73,7 @@ internal object RemoteDiagnostics {
         if (started) return
         started = true
         val c = context.applicationContext
-        executor.scheduleWithFixedDelay({ runCatching { flush(c) } }, 5, 5, TimeUnit.MINUTES)
+        executor.scheduleWithFixedDelay({ runCatching { flush(c) } }, 0, 5, TimeUnit.MINUTES)
     }
     fun request(context: Context) {
         val c = context.applicationContext
