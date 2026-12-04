@@ -1047,6 +1047,7 @@ class MainActivity : Activity() {
             headerSpace.visibility = if (compact) View.VISIBLE else View.GONE
             channelCard.background = if (compact) null else rounded(Color.rgb(44, 44, 44), 18, border)
             activeChannelText.isClickable = compact
+            activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
             root.setPadding(inset, inset, inset, inset)
