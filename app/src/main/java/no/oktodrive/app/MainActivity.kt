@@ -55,10 +55,22 @@ class MainActivity : Activity() {
     private var learnAction: String? = null
     private var learnDialog: AlertDialog? = null
     private var learnedDown: HardwareButton? = null
+    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK")
+    private fun radioLayout() = prefs.getString("screen_mode", "") == "radio"
+
+    private fun chooseScreenMode(firstRun: Boolean, done: () -> Unit = {}) {
+        AlertDialog.Builder(this).setTitle("Bruker du radio eller telefon?")
+            .setItems(arrayOf("Radio", "Telefon")) { _, choice ->
+                prefs.edit().putString("screen_mode", if (choice == 0) "radio" else "phone").apply()
+                done()
+            }
+            .setCancelable(!firstRun)
+            .show()
+    }
     private fun binding(action: String): HardwareButton? {
         val code = prefs.getInt("ts_button_${action}_code", -1)
         val scan = prefs.getInt("ts_button_${action}_scan", -1)
-        return if (code == -2) null else if (code >= 0 && scan >= 0) HardwareButton(code,scan) else if (Tm7PlusButtons.isDevice(android.os.Build.MODEL)) Tm7PlusButtons.bindings[action] else null
+        return if (code >= 0 && scan >= 0) HardwareButton(code, scan) else null
     }
     private fun saveBinding(action: String, key: HardwareButton) {
         val e = prefs.edit()
@@ -164,23 +176,82 @@ class MainActivity : Activity() {
     private fun setupPanelOrConnecting() = connecting || !::setupPanel.isInitialized || setupPanel.visibility == View.VISIBLE || ts?.connected() != true
     private fun configureButtons() {
         stopHardwarePtt()
-        val actions = listOf("ptt","up","down","mute")
-        val labels = listOf("PTT – snakk","Kanal opp","Kanal ned","Høyttaler av/på")
+        val actions = hardwareStates.keys.toList()
         AlertDialog.Builder(this).setTitle("Radioknapper")
-            .setItems(labels.mapIndexed { i,label -> "$label: " + (binding(actions[i])?.let { "${it.keyCode}/${it.scanCode}" } ?: "Ikke satt") }.toTypedArray()) { _,i ->
-                learnAction = actions[i]; learnedDown = null
-                learnDialog = AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Trykk og slipp radioknappen. Ingen tale sendes under innlæring.")
-                    .setNegativeButton("Avbryt",null).create().apply {
-                        setOnKeyListener { _,_,event -> if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) false else this@MainActivity.dispatchKeyEvent(event) }
-                        setOnDismissListener { learnAction = null; learnedDown = null; learnDialog = null }
-                        show()
+            .setItems((hardwareLabels.mapIndexed { i, label ->
+                "$label: " + (binding(actions[i])?.let { "${it.keyCode}/${it.scanCode}" } ?: "Ikke satt")
+            } + listOf("Test en knapp", "Nullstill knappene")).toTypedArray()) { _, i ->
+                when (i) {
+                    actions.size -> captureRadioButtons()
+                    actions.size + 1 -> AlertDialog.Builder(this).setTitle("Nullstill innlærte knapper?")
+                        .setNegativeButton("Avbryt",null)
+                        .setPositiveButton("Nullstill") { _, _ ->
+                            val edit = prefs.edit()
+                            actions.forEach { edit.remove("ts_button_${it}_code").remove("ts_button_${it}_scan") }
+                            edit.apply()
+                            configureButtons()
+                        }.show()
+                    else -> {
+                        learnAction = actions[i]
+                        learnedDown = null
+                        learnDialog = AlertDialog.Builder(this).setTitle(hardwareLabels[i])
+                            .setMessage("Trykk og slipp radioknappen. Ingen tale sendes under innlæring.")
+                            .setNegativeButton("Avbryt", null).create().apply {
+                                setOnKeyListener { _, _, event ->
+                                    if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) false
+                                    else this@MainActivity.dispatchKeyEvent(event)
+                                }
+                                setOnDismissListener { learnAction = null; learnedDown = null; learnDialog = null }
+                                show()
+                            }
                     }
-            }.setNeutralButton("TM-7 Plus") { _,_ ->
-                Tm7PlusButtons.bindings.forEach { (action,key) -> saveBinding(action,key) }
-                Toast.makeText(this,"TM-7 Plus-knapper lagret",Toast.LENGTH_SHORT).show()
-            }.setNegativeButton("Lukk",null).show()
+                }
+            }.setNegativeButton("Lukk", null).show()
+    }
+
+    private fun captureRadioButtons() {
+        stopHardwarePtt()
+        val events = ArrayDeque<String>()
+        val instruction = "Trykk og slipp én fysisk knapp om gangen. PTT er av mens du tester."
+        val dialog = AlertDialog.Builder(this).setTitle("Test en radioknapp").setMessage(instruction)
+            .setPositiveButton("Ferdig", null).create()
+        dialog.setOnKeyListener { _, _, event ->
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_POWER ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_HOME) false
+            else {
+                val type = when (event.action) {
+                    android.view.KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) "Trykk" else null
+                    android.view.KeyEvent.ACTION_UP -> "Slipp"
+                    else -> null
+                }
+                if (type != null) {
+                    val row = "$type · kode ${event.keyCode} · skann ${event.scanCode}"
+                    if (events.size == 6) events.removeFirst()
+                    events.addLast(row)
+                    dialog.setMessage(events.joinToString("\n"))
+                    DiagnosticJournal.write(this, "HW TEST model=${android.os.Build.MODEL} action=${event.action} key=${event.keyCode} scan=${event.scanCode} cancelled=${event.isCanceled}")
+                }
+                true
+            }
+        }
+        dialog.setOnDismissListener { if (events.isNotEmpty()) RemoteDiagnostics.request(this) }
+        dialog.show()
     }
     private lateinit var muteButton: Button
+    private lateinit var gainBar: android.widget.SeekBar
+    private fun showReceiveVolume() {
+        val bar = android.widget.SeekBar(this).apply {
+            max = 200
+            progress = (volumeGain * 100).toInt().coerceIn(0, max)
+            contentDescription = "Mottaksvolum"
+        }
+        AlertDialog.Builder(this).setTitle("Mottaksvolum").setView(bar)
+            .setNegativeButton("Avbryt", null)
+            .setPositiveButton("Lagre") { _, _ ->
+                gainBar.progress = bar.progress
+            }.show()
+    }
     private fun checkForUpdates() {
         UpdateInstaller(this, releaseApi).check()
     }
@@ -701,7 +772,7 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(14), dp(16), dp(22))
             setBackgroundColor(Color.rgb(32, 32, 32))
         }
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
         setContentView(scroll)
 
         val header = LinearLayout(this).apply {
@@ -733,6 +804,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        val layoutDetails = mutableListOf<View>()
+        var updateScreenMode: () -> Unit = {}
         val menuButton = TextView(this).apply {
             text = "⚙"
             contentDescription = "Innstillinger"
@@ -747,6 +820,11 @@ class MainActivity : Activity() {
                     menu.add("Tilkoblingslogg")
                     menu.add("Automatisk testlogg")
                     menu.add("Radioknapper")
+                    menu.add("Skjermoppsett")
+                    if (radioLayout()) {
+                        menu.add("Mottaksvolum")
+                        if (logoutButton.isEnabled) menu.add("Logg av")
+                    }
                     menu.add("Sjekk oppdatering")
                     menu.add("Om OktoDrive TS")
                     setOnMenuItemClickListener { item ->
@@ -756,6 +834,9 @@ class MainActivity : Activity() {
                             "Tilkoblingslogg" -> showDiagnostics()
                             "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
                             "Radioknapper" -> configureButtons()
+                            "Skjermoppsett" -> chooseScreenMode(false, updateScreenMode)
+                            "Mottaksvolum" -> showReceiveVolume()
+                            "Logg av" -> logout()
                             "Sjekk oppdatering" -> checkForUpdates()
                             else -> Toast.makeText(this@MainActivity, "TeamSpeak " + BuildConfig.VERSION_NAME, Toast.LENGTH_SHORT).show()
                         }
@@ -819,8 +900,8 @@ class MainActivity : Activity() {
         root.addView(spacer(8))
 
         val channelCard = card()
-        channelCard.addView(text("👥  Kanaler", 22f, navy, true))
-        channelCard.addView(spacer(10))
+        channelCard.addView(text("👥  Kanaler", 22f, navy, true).also { layoutDetails.add(it) })
+        channelCard.addView(spacer(10).also { layoutDetails.add(it) })
 
         channelList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -829,8 +910,11 @@ class MainActivity : Activity() {
         channelCard.addView(channelList)
         renderChannels()
 
-        channelCard.addView(spacer(14))
-        activeChannelText = text("Ingen kanal", 32f, navy, true).apply { gravity = Gravity.CENTER }
+        channelCard.addView(spacer(14).also { layoutDetails.add(it) })
+        activeChannelText = text("Ingen kanal", 32f, navy, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { if (radioLayout()) showChannelPicker() }
+        }
         channelCard.addView(activeChannelText)
         channelCard.addView(spacer(10))
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(64) }
@@ -839,7 +923,7 @@ class MainActivity : Activity() {
         nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         nav.addView(Button(this).apply { text = "Neste kanal ▶"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         channelCard.addView(nav)
-        channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } })
+        channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } }.also { layoutDetails.add(it) })
         channelCard.addView(spacer(14))
 
         channelCard.addView(
@@ -880,26 +964,46 @@ class MainActivity : Activity() {
 
         channelCard.addView(Button(this).apply { muteButton = this; text = "MUTE – AFK"; isEnabled = false; setOnClickListener { toggleRadioMute() } })
         val gainLabel = text("Mottaksvolum: 100 %", 15f, navy)
-        channelCard.addView(gainLabel)
-        channelCard.addView(android.widget.SeekBar(this).apply { max = 200; progress = 100; setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+        channelCard.addView(gainLabel.also { layoutDetails.add(it) })
+        channelCard.addView(android.widget.SeekBar(this).apply { gainBar = this; max = 200; progress = 100; setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { volumeGain = value / 100f; gainLabel.text = "Mottaksvolum: $value %"; ts?.setVolume(if (mutedSpeaker) 0f else volumeGain) }
             override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
             override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-        }) })
-        channelCard.addView(spacer(12))
+        }) }.also { layoutDetails.add(it) })
+        channelCard.addView(spacer(12).also { layoutDetails.add(it) })
         channelCard.addView(
             text(
                 "ⓘ  Eksperimentell lydtest. Hold inne PTT for å snakke. Første trykk kan be om mikrofontillatelse.",
                 13f,
                 muted
-            )
+            ).also { layoutDetails.add(it) }
         )
 
         logoutButton = Button(this).apply { text = "LOGG AV"; isEnabled = false; setOnClickListener { logout() } }
-        channelCard.addView(logoutButton)
-        channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } })
+        channelCard.addView(logoutButton.also { layoutDetails.add(it) })
+        channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } }
+            .also { layoutDetails.add(it) })
         root.addView(channelCard)
-        if (savedInstanceState == null) root.post { RemoteDiagnostics.offerConsent(this) }
+
+        updateScreenMode = {
+            val compact = radioLayout()
+            layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
+            mascot.visibility = if (compact) View.GONE else View.VISIBLE
+            activeChannelText.isClickable = compact
+            speakerText.minHeight = dp(if (compact) 34 else 64)
+            pttButton.minHeight = dp(if (compact) 70 else 82)
+            val inset = dp(if (compact) 9 else 16)
+            root.setPadding(inset, inset, inset, inset)
+            header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
+            channelCard.setPadding(dp(14), dp(if (compact) 8 else 18), dp(14), dp(10))
+        }
+        updateScreenMode()
+        if (savedInstanceState == null || !prefs.contains("screen_mode")) root.post {
+            if (!isFinishing && !isDestroyed) {
+                if (prefs.contains("screen_mode")) RemoteDiagnostics.offerConsent(this)
+                else chooseScreenMode(true) { updateScreenMode(); RemoteDiagnostics.offerConsent(this) }
+            }
+        }
         val retained = RadioService.session
         if (retained != null && retained.client.connected()) {
             val client = retained.client
@@ -909,6 +1013,7 @@ class MainActivity : Activity() {
             volumeGain = retained.volume
             mutedSpeaker = retained.muted
             beforeAfk = retained.beforeAfk
+            gainBar.progress = (volumeGain * 100).toInt().coerceIn(0, gainBar.max)
             mumbleConnected = true
             setupPanel.visibility = View.GONE
             connectionStatus.text = "● Tilkoblet TeamSpeak"
