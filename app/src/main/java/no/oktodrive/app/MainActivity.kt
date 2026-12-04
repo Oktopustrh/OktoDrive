@@ -187,7 +187,14 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         refreshHandler.removeCallbacksAndMessages(null)
-        ts?.close()
+        val client = ts
+        RadioService.session?.takeIf { it.client === client }?.let {
+            it.snapshot = latestSnapshot
+            it.volume = volumeGain
+            it.muted = mutedSpeaker
+            it.beforeAfk = beforeAfk
+        }
+        if (client != null && RadioService.session?.client !== client) client.close()
         ts = null
         DiagnosticJournal.write(this, "APP destroy")
         super.onDestroy()
@@ -234,6 +241,7 @@ class MainActivity : Activity() {
         afkPending = false
         refreshHandler.removeCallbacksAndMessages(null)
         val old = ts
+        RadioService.stop(this)
         ts = null
         mumbleConnected = false
         tsBusy = false
@@ -356,11 +364,33 @@ class MainActivity : Activity() {
         logoutButton.isEnabled = true
         connectButton.isEnabled = false
         connectionStatus.text = "● Kobler til TeamSpeak …"
-        val client = TeamSpeakConnection(this)
+        if (!reconnecting) {
+            try {
+                RadioService.start(this)
+            } catch (error: IllegalStateException) {
+                connecting = false
+                logoutButton.isEnabled = false
+                connectButton.isEnabled = true
+                connectionStatus.text = "● Åpne radioen for å koble til"
+                DiagnosticJournal.write(this, "APP radio service start failed: ${error.javaClass.simpleName}")
+                return
+            }
+        }
+        val client = TeamSpeakConnection(applicationContext)
+        val profile = TeamSpeakTestProfile(host, port, name)
+        RadioService.session = RadioService.Session(client, profile, password)
         ts = client
-        client.connect(TeamSpeakTestProfile(host, port, name), password) { result ->
+        client.connect(profile, password) { result ->
             runOnUiThread {
-                if (isDestroyed || ts !== client) return@runOnUiThread
+                val session = RadioService.session?.takeIf { it.client === client }
+                session?.snapshot = result.getOrNull()
+                if (isDestroyed || ts !== client) {
+                    if (isDestroyed && session != null && result.isFailure) {
+                        client.close()
+                        RadioService.stop(applicationContext)
+                    }
+                    return@runOnUiThread
+                }
                 connecting = false
                 lastDiagnostics = client.diagnostics()
                 connectButton.isEnabled = true
@@ -403,6 +433,7 @@ class MainActivity : Activity() {
                     sessionProfile = null
                     sessionPassword = ""
                     logoutButton.isEnabled = false
+                    RadioService.stop(this)
                     client.close()
                     connectionStatus.text = "● TeamSpeak-tilkobling feilet"
                     connectionStatus.setTextColor(Color.rgb(190, 55, 45))
@@ -702,7 +733,8 @@ class MainActivity : Activity() {
         )
 
         val menuButton = TextView(this).apply {
-            text = "⋮"
+            text = "⚙"
+            contentDescription = "Innstillinger"
             textSize = 30f
             gravity = Gravity.CENTER
             setTextColor(navy)
@@ -724,7 +756,7 @@ class MainActivity : Activity() {
                             "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
                             "Radioknapper" -> configureButtons()
                             "Sjekk oppdatering" -> checkForUpdates()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.8", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak " + BuildConfig.VERSION_NAME, Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
@@ -803,8 +835,8 @@ class MainActivity : Activity() {
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(64) }
         channelCard.addView(speakerText)
         val nav = LinearLayout(this)
-        nav.addView(Button(this).apply { text = "− Kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
-        nav.addView(Button(this).apply { text = "Kanal +"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        nav.addView(Button(this).apply { text = "Neste kanal ▶"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         channelCard.addView(nav)
         channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } })
         channelCard.addView(spacer(14))
@@ -866,6 +898,32 @@ class MainActivity : Activity() {
         channelCard.addView(logoutButton)
         channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } })
         root.addView(channelCard)
-        if (nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()) root.post { if (!isDestroyed && !connecting && ts == null) connectButton.performClick() }
+        val retained = RadioService.session
+        if (retained != null && retained.client.connected()) {
+            val client = retained.client
+            ts = client
+            sessionProfile = retained.profile
+            sessionPassword = retained.password
+            volumeGain = retained.volume
+            mutedSpeaker = retained.muted
+            beforeAfk = retained.beforeAfk
+            mumbleConnected = true
+            setupPanel.visibility = View.GONE
+            connectionStatus.text = "● Tilkoblet TeamSpeak"
+            connectionStatus.setTextColor(Color.rgb(73, 210, 115))
+            logoutButton.isEnabled = true
+            connectButton.text = "KOBLE FRA"
+            refreshMuteUi()
+            retained.snapshot?.let(::renderTsSnapshot)
+            refreshHandler.post(speakerTick)
+            scheduleTsRefresh(client)
+            scheduleLogCheckpoint(client, 0)
+        } else if (nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()) {
+            if (retained != null) {
+                retained.client.close()
+                RadioService.stop(this)
+            }
+            root.post { if (!isDestroyed && !connecting && ts == null) connectButton.performClick() }
+        }
     }
 }
