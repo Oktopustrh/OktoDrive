@@ -105,6 +105,7 @@ internal class TeamSpeakConnection(private val context: Context) {
     fun speakerName(id: Int): String = eventUsers[id] ?: "Klient $id"
     fun voiceStatus(): Pair<Int, Long>? = audio?.voiceStatus()
     fun setVolume(value: Float) { audio?.gain = value }
+    fun setAudioProcessing(rx: Boolean, tx: Boolean) { audio?.rxAgc = rx; audio?.txAgc = tx }
     fun isTransmitting(): Boolean = audio?.isTransmitting() == true
     private fun eventSnapshot(): Snapshot {
         val active = ownChannel ?: socket?.let { eventLocations[it.clientId] } ?: cached.activeId
@@ -148,11 +149,16 @@ internal class TeamSpeakConnection(private val context: Context) {
         val links = connectivity.getLinkProperties(net)
         return "network=$net wifi=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)} cellular=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)} vpn=${caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)} validated=${caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)} interface=${links?.interfaceName} IPv4=${links?.linkAddresses?.any { it.address is java.net.Inet4Address }} IPv6=${links?.linkAddresses?.any { it.address is java.net.Inet6Address }} dnsCount=${links?.dnsServers?.size}"
     }
+    private var lastNetworkSummary = ""
+    @Synchronized private fun noteNetworkChange() {
+        val summary = networkSummary()
+        if (summary != lastNetworkSummary) { lastNetworkSummary = summary; note("NETWORK changed; $summary") }
+    }
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) { note("NETWORK available $network; ${networkSummary()}") }
         override fun onLost(network: android.net.Network) { note("NETWORK lost $network; ${networkSummary()}") }
-        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) { note("NETWORK capabilities changed; ${networkSummary()}") }
-        override fun onLinkPropertiesChanged(network: android.net.Network, links: android.net.LinkProperties) { note("NETWORK link changed; ${networkSummary()}") }
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) { noteNetworkChange() }
+        override fun onLinkPropertiesChanged(network: android.net.Network, links: android.net.LinkProperties) { noteNetworkChange() }
     }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
     private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
@@ -218,6 +224,8 @@ internal class TeamSpeakConnection(private val context: Context) {
     fun connect(profile: TeamSpeakTestProfile, password: String,
                 result: (Result<Snapshot>) -> Unit) {
         sensitivePassword = password
+        note("LOGIN_ATTEMPT")
+        DiagnosticJournal.requestUpload(context)
         worker.execute {
             val outcome = runCatching {
                 socket?.close()
@@ -334,6 +342,8 @@ internal class TeamSpeakConnection(private val context: Context) {
                     throw e
                 }
             }
+            note(if (outcome.isSuccess) "LOGIN_SUCCESS" else "LOGIN_FAILURE type=${outcome.exceptionOrNull()?.javaClass?.simpleName}")
+            DiagnosticJournal.requestUpload(context)
             result(outcome)
         }
     }
@@ -361,6 +371,7 @@ internal class TeamSpeakConnection(private val context: Context) {
                 runCatching { socket?.close() }
                 socket = null
                 note("Disconnected")
+                DiagnosticJournal.requestUpload(context)
             } finally {
                 if (networkCallbackRegistered) {
                     runCatching { connectivity.unregisterNetworkCallback(networkCallback) }

@@ -104,6 +104,7 @@ class MainActivity : Activity() {
     private var beforeAfk: Int? = null
     private var afkPending = false
     private fun refreshMuteUi() {
+        screenRoot?.setBackgroundColor(if (mutedSpeaker) Color.rgb(60, 36, 22) else Color.rgb(32, 32, 32))
         if (::muteButton.isInitialized) muteButton.text = if (afkPending) "BYTTER KANAL …" else if (mutedSpeaker) "UNMUTE – TILBAKE" else "MUTE – AFK"
         if (::muteButton.isInitialized) muteButton.isEnabled = mumbleConnected && !afkPending
         if (::pttButton.isInitialized) pttButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
@@ -140,7 +141,7 @@ class MainActivity : Activity() {
                     if (entering) { mutedSpeaker = false; beforeAfk = null }
                     Toast.makeText(this,"AFK-bytte avvist: " + result.exceptionOrNull()?.localizedMessage,Toast.LENGTH_LONG).show()
                 }
-                client.setVolume(if (mutedSpeaker) 0f else 1f)
+                client.setVolume(if (mutedSpeaker) 0f else receiveGain())
                 refreshMuteUi()
                 if (!client.connected()) lostConnection(client)
             }
@@ -240,22 +241,45 @@ class MainActivity : Activity() {
                 true
             }
         }
-        dialog.setOnDismissListener { if (events.isNotEmpty()) RemoteDiagnostics.request(this) }
+        dialog.setOnDismissListener { if (events.isNotEmpty()) DiagnosticJournal.requestUpload(this) }
         dialog.show()
     }
     private lateinit var muteButton: Button
+    private var screenRoot: LinearLayout? = null
+    private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
+    private fun applyAudioSettings() {
+        ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
+        ts?.setAudioProcessing(prefs.getBoolean("rx_agc", true), prefs.getBoolean("tx_agc", true))
+    }
     private fun showReceiveVolume() {
-        if (Build.VERSION.SDK_INT >= 29) {
-            try {
-                startActivity(Intent(Settings.Panel.ACTION_VOLUME))
-                return
-            } catch (_: android.content.ActivityNotFoundException) {
-                // Some radio firmware omits the system panel.
-            }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        val manager = getSystemService(AudioManager::class.java)
+        panel.addView(text("Høyttalervolum", 18f, navy))
+        panel.addView(android.widget.SeekBar(this).apply {
+            max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            progress = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) manager.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0) }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        })
+        panel.addView(text("Mottaksnivå (0–200 %)", 18f, navy))
+        panel.addView(android.widget.SeekBar(this).apply {
+            max = 200; progress = prefs.getInt("rx_gain", 100)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) { prefs.edit().putInt("rx_gain", value).apply(); applyAudioSettings() } }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        })
+        for ((key, label) in listOf("rx_agc" to "Automatisk mottaksnivå (RX)", "tx_agc" to "Mikrofon AGC (TX) – neste PTT")) {
+            panel.addView(android.widget.CheckBox(this).apply {
+                text = label; isChecked = prefs.getBoolean(key, true)
+                setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply(); applyAudioSettings() }
+            })
         }
-        getSystemService(AudioManager::class.java).adjustStreamVolume(
-            AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI
-        )
+        AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(panel).setPositiveButton("Lukk", null).show()
     }
     private fun checkForUpdates() {
         UpdateInstaller(this, releaseApi).check()
@@ -344,13 +368,13 @@ class MainActivity : Activity() {
         connectButton.text = "KOBLE TIL TEAMSPEAK"
         connectButton.isEnabled = old == null
         old?.logUi("Manual logout; reconnect cancelled")
-        RemoteDiagnostics.request(this)
+        DiagnosticJournal.requestUpload(this)
         old?.close { runOnUiThread { archive(old); if (ts == null && sessionProfile == null) connectButton.isEnabled = true } }
     }
     private fun lostConnection(client: TeamSpeakConnection) {
         if (ts !== client || reconnecting) return
         client.logUi("Detected connection loss; disabling radio")
-        RemoteDiagnostics.request(this)
+        DiagnosticJournal.requestUpload(this)
         restoreChannel = if (mutedSpeaker) latestSnapshot?.channels?.firstOrNull { it.name.equals("AFK",true) }?.id ?: latestSnapshot?.activeId else latestSnapshot?.activeId ?: restoreChannel
         afkPending = false
         reconnecting = true
@@ -434,7 +458,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.8-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-${BuildConfig.VERSION_NAME}-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -507,12 +531,12 @@ class MainActivity : Activity() {
                     channelList.removeAllViews()
                     if (restoreChannel == names.activeId) restoreChannel = null
                     renderTsSnapshot(names)
-                    client.setVolume(if (mutedSpeaker) 0f else 1f)
+                    applyAudioSettings()
                     refreshHandler.removeCallbacks(speakerTick)
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
                     scheduleLogCheckpoint(client, 0)
-                    RemoteDiagnostics.request(this)
+                    DiagnosticJournal.requestUpload(this)
                     val restore = restoreChannel
                     restoreChannel = null
                     if (restore != null && names.activeId != restore) {
@@ -526,7 +550,7 @@ class MainActivity : Activity() {
                         } else selectTsChannel(restore)
                     }
                 }, onFailure = { e ->
-                    RemoteDiagnostics.request(this)
+                    DiagnosticJournal.requestUpload(this)
                     ts = null
                     if (reconnecting) {
                         client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
@@ -621,7 +645,7 @@ class MainActivity : Activity() {
             if (isDestroyed || ts !== client || !client.connected()) return@postDelayed
             client.logUi("Periodic diagnostics checkpoint ${count + 1}; elapsed=${(count + 1) * 5} min")
             if (count == 5) client.logUi("30-minute diagnostics checkpoint")
-            RemoteDiagnostics.request(this)
+            DiagnosticJournal.requestUpload(this)
             scheduleLogCheckpoint(client, count + 1)
         }, 300000L)
     }
@@ -802,6 +826,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
         RemoteDiagnostics.start(this)
+        DiagnosticJournal.installCrashHandler(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT}")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -810,6 +835,7 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(14), dp(16), dp(22))
             setBackgroundColor(Color.rgb(32, 32, 32))
         }
+        screenRoot = root
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
         setContentView(scroll)
 
@@ -873,8 +899,8 @@ class MainActivity : Activity() {
                     menu.add("Automatisk testlogg")
                     menu.add("Radioknapper")
                     menu.add("Skjermoppsett")
+                    menu.add("Lydinnstillinger")
                     if (radioLayout()) {
-                        menu.add("Mottaksvolum")
                         if (logoutButton.isEnabled) menu.add("Logg av")
                     }
                     menu.add("Sjekk oppdatering")
@@ -887,7 +913,7 @@ class MainActivity : Activity() {
                             "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
                             "Radioknapper" -> configureButtons()
                             "Skjermoppsett" -> chooseScreenMode(false, updateScreenMode)
-                            "Mottaksvolum" -> showReceiveVolume()
+                            "Lydinnstillinger" -> showReceiveVolume()
                             "Logg av" -> logout()
                             "Sjekk oppdatering" -> checkForUpdates()
                             else -> Toast.makeText(this@MainActivity, "TeamSpeak " + BuildConfig.VERSION_NAME, Toast.LENGTH_SHORT).show()
