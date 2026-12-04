@@ -137,7 +137,11 @@ internal object RemoteDiagnostics {
         if (p.getBoolean("device_enrollment", false)) {
             try {
                 val label = c.getSharedPreferences("server_settings", Context.MODE_PRIVATE)
-                    .getString("name", "").orEmpty()
+                    .getString("name", "").orEmpty().trim()
+                if (label.isBlank()) {
+                    p.edit().putString("status", "Venter på radionavn").apply()
+                    return
+                }
                 val request = JSONObject().put("action", "enroll").put("device", device(c))
                     .put("token", credential).put("label", label)
                 val response = JSONObject(post(endpoint, request.toString()))

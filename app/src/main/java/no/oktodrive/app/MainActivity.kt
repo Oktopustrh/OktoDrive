@@ -411,6 +411,7 @@ class MainActivity : Activity() {
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
                     scheduleLogCheckpoint(client, 0)
+                    RemoteDiagnostics.request(this)
                     val restore = restoreChannel
                     restoreChannel = null
                     if (restore != null && names.activeId != restore) {
