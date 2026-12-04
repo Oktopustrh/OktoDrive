@@ -250,11 +250,13 @@ class MainActivity : Activity() {
         connectButton.text = "KOBLE TIL TEAMSPEAK"
         connectButton.isEnabled = old == null
         old?.logUi("Manual logout; reconnect cancelled")
+        RemoteDiagnostics.request(this)
         old?.close { runOnUiThread { archive(old); if (ts == null && sessionProfile == null) connectButton.isEnabled = true } }
     }
     private fun lostConnection(client: TeamSpeakConnection) {
         if (ts !== client || reconnecting) return
         client.logUi("Detected connection loss; disabling radio")
+        RemoteDiagnostics.request(this)
         restoreChannel = if (mutedSpeaker) latestSnapshot?.channels?.firstOrNull { it.name.equals("AFK",true) }?.id ?: latestSnapshot?.activeId else latestSnapshot?.activeId ?: restoreChannel
         afkPending = false
         reconnecting = true
@@ -338,7 +340,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.7-logg.txt")
+                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-0.2.8-logg.txt")
                 }, 901)
             }
             .setPositiveButton("Kopier") { _, _ ->
@@ -392,6 +394,7 @@ class MainActivity : Activity() {
                         } else selectTsChannel(restore)
                     }
                 }, onFailure = { e ->
+                    RemoteDiagnostics.request(this)
                     ts = null
                     if (reconnecting) {
                         client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
@@ -484,6 +487,7 @@ class MainActivity : Activity() {
             if (isDestroyed || ts !== client || !client.connected()) return@postDelayed
             client.logUi("Periodic diagnostics checkpoint ${count + 1}; elapsed=${(count + 1) * 5} min")
             if (count == 5) client.logUi("30-minute diagnostics checkpoint")
+            RemoteDiagnostics.request(this)
             scheduleLogCheckpoint(client, count + 1)
         }, 300000L)
     }
@@ -656,6 +660,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RemoteDiagnostics.start(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT}")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -707,6 +712,7 @@ class MainActivity : Activity() {
                     menu.add("Oppsett / tilkobling")
                     menu.add("Velg kanal")
                     menu.add("Tilkoblingslogg")
+                    menu.add("Automatisk testlogg")
                     menu.add("Radioknapper")
                     menu.add("Sjekk oppdatering")
                     menu.add("Om OktoDrive TS")
@@ -715,9 +721,10 @@ class MainActivity : Activity() {
                             "Oppsett / tilkobling" -> toggleSetup()
                             "Velg kanal" -> showChannelPicker()
                             "Tilkoblingslogg" -> showDiagnostics()
+                            "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
                             "Radioknapper" -> configureButtons()
                             "Sjekk oppdatering" -> checkForUpdates()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.7", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this@MainActivity, "TeamSpeak 0.2.8", Toast.LENGTH_SHORT).show()
                         }
                         true
                     }
