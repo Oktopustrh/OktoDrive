@@ -6,8 +6,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -135,7 +138,7 @@ class MainActivity : Activity() {
                     if (entering) { mutedSpeaker = false; beforeAfk = null }
                     Toast.makeText(this,"AFK-bytte avvist: " + result.exceptionOrNull()?.localizedMessage,Toast.LENGTH_LONG).show()
                 }
-                client.setVolume(if (mutedSpeaker) 0f else volumeGain)
+                client.setVolume(if (mutedSpeaker) 0f else 1f)
                 refreshMuteUi()
                 if (!client.connected()) lostConnection(client)
             }
@@ -239,18 +242,18 @@ class MainActivity : Activity() {
         dialog.show()
     }
     private lateinit var muteButton: Button
-    private lateinit var gainBar: android.widget.SeekBar
     private fun showReceiveVolume() {
-        val bar = android.widget.SeekBar(this).apply {
-            max = 200
-            progress = (volumeGain * 100).toInt().coerceIn(0, max)
-            contentDescription = "Mottaksvolum"
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                startActivity(Intent(Settings.Panel.ACTION_VOLUME))
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                // Some radio firmware omits the system panel.
+            }
         }
-        AlertDialog.Builder(this).setTitle("Mottaksvolum").setView(bar)
-            .setNegativeButton("Avbryt", null)
-            .setPositiveButton("Lagre") { _, _ ->
-                gainBar.progress = bar.progress
-            }.show()
+        getSystemService(AudioManager::class.java).adjustStreamVolume(
+            AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI
+        )
     }
     private fun checkForUpdates() {
         UpdateInstaller(this, releaseApi).check()
@@ -261,7 +264,6 @@ class MainActivity : Activity() {
         val client = ts
         RadioService.session?.takeIf { it.client === client }?.let {
             it.snapshot = latestSnapshot
-            it.volume = volumeGain
             it.muted = mutedSpeaker
             it.beforeAfk = beforeAfk
         }
@@ -302,6 +304,7 @@ class MainActivity : Activity() {
     }
     private fun logout() {
         DiagnosticJournal.write(this, "APP manual logout")
+        prefs.edit().putBoolean("resume_session", false).apply()
         sessionProfile = null
         sessionPassword = ""
         reconnecting = false
@@ -428,9 +431,15 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun startTeamSpeak(host: String, port: Int, name: String, password: String) {
+    private fun startTeamSpeak(host: String, port: Int, name: String, password: String, resumeChannel: Int? = null) {
         if (connecting) return
-        if (!reconnecting) { sessionProfile = TeamSpeakTestProfile(host, port, name); sessionPassword = password; previousLogs = ""; retryCount = 0 }
+        if (!reconnecting) {
+            sessionProfile = TeamSpeakTestProfile(host, port, name)
+            sessionPassword = password
+            restoreChannel = resumeChannel
+            previousLogs = ""
+            retryCount = 0
+        }
         connecting = true
         logoutButton.isEnabled = true
         connectButton.isEnabled = false
@@ -466,6 +475,13 @@ class MainActivity : Activity() {
                 lastDiagnostics = client.diagnostics()
                 connectButton.isEnabled = true
                 result.fold(onSuccess = { names ->
+                    val signedInName = profile.nickname.removeSuffix(" (Test)")
+                    val rememberedName = prefs.getString("name", "")
+                    val settings = prefs.edit().putString("name", signedInName)
+                        .putBoolean("resume_session", true)
+                    if (!signedInName.equals(rememberedName, ignoreCase = true)) settings.remove("last_channel")
+                    settings.apply()
+                    if (loadTestPassword() != password) saveTestPassword(password)
                     mumbleConnected = true
                     reconnecting = false
                     retryCount = 0
@@ -476,8 +492,9 @@ class MainActivity : Activity() {
                     connectionStatus.setTextColor(Color.rgb(73, 210, 115))
                     connectButton.text = "KOBLE FRA"
                     channelList.removeAllViews()
+                    if (restoreChannel == names.activeId) restoreChannel = null
                     renderTsSnapshot(names)
-                    client.setVolume(if (mutedSpeaker) 0f else volumeGain)
+                    client.setVolume(if (mutedSpeaker) 0f else 1f)
                     refreshHandler.removeCallbacks(speakerTick)
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
@@ -526,7 +543,6 @@ class MainActivity : Activity() {
     private lateinit var speakerText: TextView
     private lateinit var setupPanel: LinearLayout
     private fun toggleSetup() { setupPanel.visibility = if (setupPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-    private var volumeGain = 1f
     private var mutedSpeaker = false
     private val speakerTick = object : Runnable {
         override fun run() {
@@ -534,6 +550,8 @@ class MainActivity : Activity() {
             if (client != null && mumbleConnected && !client.connected()) { lostConnection(client); return }
             val voice = client?.voiceStatus()
             val label = when {
+                afkPending -> "Bytter kanal …"
+                mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
                 voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900 -> "Snakker nå: " + client.speakerName(voice.first)
                 voice != null -> "Siste taler: " + client.speakerName(voice.first)
@@ -618,6 +636,12 @@ class MainActivity : Activity() {
         latestSnapshot = snapshot
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
+        if (restoreChannel == null && !mutedSpeaker && active != null && !active.decorative &&
+            !active.name.trim().equals("AFK", ignoreCase = true) &&
+            prefs.getInt("last_channel", -1) != active.id
+        ) {
+            prefs.edit().putInt("last_channel", active.id).apply()
+        }
         activeChannelText.text = active?.name ?: snapshot.activeId?.let { "Kanal $it" } ?: "Ukjent kanal"
         snapshot.channels.forEach { channel ->
             channelList.addView(Button(this).apply {
@@ -763,6 +787,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         RemoteDiagnostics.start(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT}")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -880,10 +905,11 @@ class MainActivity : Activity() {
                 if (name.isBlank() || name.length > 24 || password.isBlank()) {
                     AlertDialog.Builder(this).setMessage("Skriv fullt navn (maks 24 tegn) og eventuelt testpassord.").setPositiveButton("OK", null).show()
                 } else {
-                    prefs.edit().putString("name", name).apply()
-                    saveTestPassword(password)
                     val profile = TeamSpeakTestProfile()
-                    startTeamSpeak(profile.host, profile.port, "$name (Test)", password)
+                    val lastChannel = prefs.getInt("last_channel", -1).takeIf {
+                        it > 0 && name.equals(prefs.getString("name", ""), ignoreCase = true)
+                    }
+                    startTeamSpeak(profile.host, profile.port, "$name (Test)", password, lastChannel)
                 }
             }
         }
@@ -922,9 +948,9 @@ class MainActivity : Activity() {
         val nav = LinearLayout(this)
         nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         nav.addView(Button(this).apply { text = "Neste kanal ▶"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
-        channelCard.addView(nav)
+        channelCard.addView(nav.also { layoutDetails.add(it) })
         channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } }.also { layoutDetails.add(it) })
-        channelCard.addView(spacer(14))
+        channelCard.addView(spacer(14).also { layoutDetails.add(it) })
 
         channelCard.addView(
             Button(this).apply {
@@ -955,21 +981,23 @@ class MainActivity : Activity() {
                     }
                     true
                 }
-            },
+            }.also { layoutDetails.add(it) },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
 
-        channelCard.addView(Button(this).apply { muteButton = this; text = "MUTE – AFK"; isEnabled = false; setOnClickListener { toggleRadioMute() } })
-        val gainLabel = text("Mottaksvolum: 100 %", 15f, navy)
-        channelCard.addView(gainLabel.also { layoutDetails.add(it) })
-        channelCard.addView(android.widget.SeekBar(this).apply { gainBar = this; max = 200; progress = 100; setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { volumeGain = value / 100f; gainLabel.text = "Mottaksvolum: $value %"; ts?.setVolume(if (mutedSpeaker) 0f else volumeGain) }
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-        }) }.also { layoutDetails.add(it) })
+        channelCard.addView(Button(this).apply {
+            muteButton = this
+            text = "MUTE – AFK"
+            isEnabled = false
+            setOnClickListener { toggleRadioMute() }
+        }.also { layoutDetails.add(it) })
+        channelCard.addView(Button(this).apply {
+            text = "Mottaksvolum"
+            setOnClickListener { showReceiveVolume() }
+        }.also { layoutDetails.add(it) })
         channelCard.addView(spacer(12).also { layoutDetails.add(it) })
         channelCard.addView(
             text(
@@ -991,7 +1019,6 @@ class MainActivity : Activity() {
             mascot.visibility = if (compact) View.GONE else View.VISIBLE
             activeChannelText.isClickable = compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
-            pttButton.minHeight = dp(if (compact) 70 else 82)
             val inset = dp(if (compact) 9 else 16)
             root.setPadding(inset, inset, inset, inset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
@@ -1010,10 +1037,8 @@ class MainActivity : Activity() {
             ts = client
             sessionProfile = retained.profile
             sessionPassword = retained.password
-            volumeGain = retained.volume
             mutedSpeaker = retained.muted
             beforeAfk = retained.beforeAfk
-            gainBar.progress = (volumeGain * 100).toInt().coerceIn(0, gainBar.max)
             mumbleConnected = true
             setupPanel.visibility = View.GONE
             connectionStatus.text = "● Tilkoblet TeamSpeak"
@@ -1025,7 +1050,9 @@ class MainActivity : Activity() {
             refreshHandler.post(speakerTick)
             scheduleTsRefresh(client)
             scheduleLogCheckpoint(client, 0)
-        } else if (nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()) {
+        } else if (prefs.getBoolean("resume_session", true) &&
+            nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()
+        ) {
             if (retained != null) {
                 retained.client.close()
                 RadioService.stop(this)

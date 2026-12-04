@@ -45,7 +45,6 @@ internal class RadioService : Service() {
         val profile: TeamSpeakTestProfile,
         val password: String,
         var snapshot: TeamSpeakConnection.Snapshot? = null,
-        var volume: Float = 1f,
         var muted: Boolean = false,
         var beforeAfk: Int? = null
     )
