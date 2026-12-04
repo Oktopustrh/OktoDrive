@@ -3,8 +3,9 @@
 // Run setupCollector once from the editor, then deploy as a web app (execute as owner).
 function setupCollector() {
   const p = PropertiesService.getScriptProperties();
-  if (!p.getProperty('LOG_TOKEN') || p.getProperty('LOG_TOKEN').length < 32)
-    throw new Error('Set LOG_TOKEN (at least 32 random characters) in Script Properties first.');
+  if (!p.getProperty('LOG_TOKEN'))
+    p.setProperty('LOG_TOKEN', Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''));
+  if (p.getProperty('LOG_TOKEN').length < 32) throw new Error('Invalid LOG_TOKEN');
   if (!p.getProperty('FOLDER_ID')) p.setProperty('FOLDER_ID', DriveApp.createFolder('OktoDrive TS – private testlogger').getId());
   if (!p.getProperty('SHEET_ID')) {
     const ss = SpreadsheetApp.create('OktoDrive TS – loggoversikt');
@@ -13,7 +14,9 @@ function setupCollector() {
     sh.appendRow(['Mottatt UTC','Enhets-ID','APK','Batch-ID','Antall linjer','Feilmarkører','Loggfil']);
     sh.setFrozenRows(1);
     p.setProperty('SHEET_ID', ss.getId());
+    DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(p.getProperty('FOLDER_ID')));
   }
+  console.log('Loggoversikt: ' + SpreadsheetApp.openById(p.getProperty('SHEET_ID')).getUrl());
 }
 function reply_(body) {
   return ContentService.createTextOutput(JSON.stringify(body)).setMimeType(ContentService.MimeType.JSON);
@@ -52,4 +55,36 @@ function doPost(e) {
   } finally {
     if (lock && lock.hasLock()) lock.releaseLock();
   }
+}
+
+// Health check exposes no logs or credentials.
+function doGet() {
+  return reply_({ok:true,service:'OktoDrive TS loggmottak',protocol:1});
+}
+
+// Synthetic diagnostics only; retain the single row as a commissioning receipt.
+function testCollector() {
+  setupCollector();
+  const p = PropertiesService.getScriptProperties();
+  const sh = SpreadsheetApp.openById(p.getProperty('SHEET_ID')).getSheetByName('Loggmottak');
+  const log = new Date().toISOString() + ' v0.2.8 session=commissioning TEST receiver error=synthetic\n';
+  const batch = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, log, Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 255).toString(16)).slice(-2)).join('');
+  const x = {token:p.getProperty('LOG_TOKEN'), device:'00000000-0000-4000-8000-000000000001',
+    batch:batch, version:'0.2.8', log:log};
+  function post(value) {
+    return JSON.parse(doPost({postData:{contents:JSON.stringify(value),length:JSON.stringify(value).length}}).getContent());
+  }
+  function check(ok, label) { if (!ok) throw new Error('FAIL: ' + label); console.log('PASS: ' + label); }
+  const before = sh.getLastRow();
+  check(!post(Object.assign({}, x, {token:'invalid'})).ok, 'wrong token rejected');
+  check(!post(Object.assign({}, x, {batch:'0'.repeat(64)})).ok, 'corrupt batch rejected');
+  check(sh.getLastRow() === before, 'invalid requests did not create rows');
+  check(post(x).batch === batch, 'valid batch acknowledged');
+  check(sh.getLastRow() === before + 1, 'one index row created');
+  check(post(x).batch === batch && sh.getLastRow() === before + 1, 'retry acknowledged without duplicate');
+  const file = DriveApp.getFolderById(p.getProperty('FOLDER_ID')).getFilesByName(x.device + '_' + batch + '.txt').next();
+  check(file.getBlob().getDataAsString() === log, 'Drive log contents verified');
+  check(Number(sh.getRange(before + 1,6).getValue()) === 1, 'error marker counted');
+  console.log('Collector tests complete. No radio audio was sent.');
 }
