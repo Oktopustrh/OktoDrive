@@ -10,6 +10,9 @@ assert p and minimum and p[1]=="no.oktodrive.ts", "Unexpected application ID"
 cert = subprocess.check_output([str(sdk/"apksigner"),"verify","--print-certs",str(apk)],text=True)
 signers = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)",cert)
 assert len(signers)==1
+expected_signer = "f99f16ec50a70a54368ad0a3318fcbbf2dfbfd158f8e8dcbab8896f409c68186"
+if signers[0].lower() != expected_signer:
+    raise RuntimeError("APK does not use the permanent OktoDrive TS release certificate")
 repo = os.environ["GITHUB_REPOSITORY"]
 tag = "ts-"+p[3]
 assert re.fullmatch(r"ts-[0-9.]+",tag)
