@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -42,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var activeChannelText: TextView
     private lateinit var connectButton: Button
     private lateinit var connectionStatus: TextView
+    private lateinit var connectionBadge: FrameLayout
     private var mumbleConnected = false
     private var channels: List<MumbleClient.Channel> = emptyList()
     private var activeChannelId: Int? = null
@@ -295,9 +297,19 @@ class MainActivity : Activity() {
     private lateinit var logoutButton: Button
     private val navButtons = mutableListOf<Button>()
     private fun setRadioEnabled(enabled: Boolean) {
+        updateConnectionBadge(enabled)
         pttButton.isEnabled = enabled && !mutedSpeaker && !afkPending
         navButtons.forEach { it.isEnabled = enabled && !mutedSpeaker && !afkPending }
         if (::muteButton.isInitialized) muteButton.isEnabled = enabled && !afkPending
+    }
+    private fun updateConnectionBadge(connected: Boolean) {
+        if (!::connectionBadge.isInitialized) return
+        connectionBadge.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(3), if (connected) Color.rgb(73, 210, 115) else Color.rgb(238, 70, 70))
+        }
+        connectionBadge.contentDescription = if (connected) "OktoDrive TS, tilkoblet" else "OktoDrive TS, ikke tilkoblet"
     }
     private fun archive(client: TeamSpeakConnection) {
         previousLogs = (previousLogs + "\n--- SESSION ---\n" + client.diagnostics()).takeLast(400000)
@@ -441,6 +453,7 @@ class MainActivity : Activity() {
             retryCount = 0
         }
         connecting = true
+        updateConnectionBadge(false)
         logoutButton.isEnabled = true
         connectButton.isEnabled = false
         connectionStatus.text = "● Kobler til TeamSpeak …"
@@ -807,13 +820,23 @@ class MainActivity : Activity() {
             background = rounded(paleBlue, 18)
         }
 
-        val mascot = ImageView(this).apply {
-            setImageResource(R.drawable.oktodrive_driver_mascot)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "OktoDrive-maskot i lastebil med radio"
-            setPadding(0, 0, dp(8), 0)
+        connectionBadge = FrameLayout(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.oktodrive_launcher)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
+            addView(text("TS", 12f, Color.rgb(255, 75, 75), true).apply {
+                gravity = Gravity.CENTER
+                setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
+                background = rounded(Color.rgb(20, 20, 20), 3)
+            }, FrameLayout.LayoutParams(dp(22), dp(17), Gravity.BOTTOM or Gravity.RIGHT).apply {
+                rightMargin = dp(4)
+                bottomMargin = dp(4)
+            })
         }
-        header.addView(mascot, LinearLayout.LayoutParams(dp(68), dp(52)))
+        updateConnectionBadge(false)
+        header.addView(connectionBadge, LinearLayout.LayoutParams(dp(58), dp(58)).apply { rightMargin = dp(12) })
 
         val titleBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -831,13 +854,17 @@ class MainActivity : Activity() {
 
         val layoutDetails = mutableListOf<View>()
         var updateScreenMode: () -> Unit = {}
-        val menuButton = TextView(this).apply {
-            text = "⚙"
+        val headerSpace = View(this)
+        header.addView(headerSpace, LinearLayout.LayoutParams(0, 1, 1f))
+        val menuButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings)
             contentDescription = "Innstillinger"
-            textSize = 30f
-            gravity = Gravity.CENTER
-            setTextColor(navy)
-            setPadding(dp(14), dp(4), dp(14), dp(4))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            isFocusable = true
+            val attrs = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless))
+            background = attrs.getDrawable(0)
+            attrs.recycle()
             setOnClickListener { anchor ->
                 PopupMenu(this@MainActivity, anchor).apply {
                     menu.add("Oppsett / tilkobling")
@@ -1016,7 +1043,9 @@ class MainActivity : Activity() {
         updateScreenMode = {
             val compact = radioLayout()
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
-            mascot.visibility = if (compact) View.GONE else View.VISIBLE
+            titleBlock.visibility = if (compact) View.GONE else View.VISIBLE
+            headerSpace.visibility = if (compact) View.VISIBLE else View.GONE
+            channelCard.background = if (compact) null else rounded(Color.rgb(44, 44, 44), 18, border)
             activeChannelText.isClickable = compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
@@ -1040,6 +1069,7 @@ class MainActivity : Activity() {
             mutedSpeaker = retained.muted
             beforeAfk = retained.beforeAfk
             mumbleConnected = true
+            updateConnectionBadge(true)
             setupPanel.visibility = View.GONE
             connectionStatus.text = "● Tilkoblet TeamSpeak"
             connectionStatus.setTextColor(Color.rgb(73, 210, 115))
