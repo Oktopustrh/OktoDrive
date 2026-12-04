@@ -898,6 +898,7 @@ class MainActivity : Activity() {
         channelCard.addView(logoutButton)
         channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } })
         root.addView(channelCard)
+        if (savedInstanceState == null) root.post { RemoteDiagnostics.offerConsent(this) }
         val retained = RadioService.session
         if (retained != null && retained.client.connected()) {
             val client = retained.client
