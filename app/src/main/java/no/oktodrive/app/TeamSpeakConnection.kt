@@ -23,7 +23,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         trace.add(line)
         DiagnosticJournal.write(context, "session=$sessionId $line")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.7 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.8 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
