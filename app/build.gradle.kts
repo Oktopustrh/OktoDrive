@@ -2,11 +2,12 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 26; targetSdk = 35; versionCode = 1028; versionName = "0.2.8" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 26; targetSdk = 35; versionCode = 1030; versionName = "0.3.0" }
     buildFeatures { buildConfig = true }
     val testPassword = System.getenv("OKTODRIVE_TS_TEST_PASSWORD").orEmpty()
     require(testPassword.isEmpty() || testPassword.matches(Regex("[0-9]{4,16}"))) { "Invalid test password format" }
     defaultConfig { buildConfigField("String", "TEST_SERVER_PASSWORD", "\"$testPassword\"") }
+    defaultConfig { buildConfigField("String", "LOG_ENDPOINT", "\"https://script.google.com/macros/s/AKfycbx08HtuIzhKyWaqIjs9ss-9rK1ImW6uxy94y-kUCDR-CW0dOSzy3vdz14PnYZ0-s3AjkQ/exec\"") }
     val signingPath = System.getenv("OKTODRIVE_KEYSTORE_PATH")
     if (!signingPath.isNullOrBlank()) {
         signingConfigs {

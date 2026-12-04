@@ -23,7 +23,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         trace.add(line)
         DiagnosticJournal.write(context, "session=$sessionId $line")
     }
-    @Synchronized fun diagnostics(): String = "OktoDrive TS 0.2.8 / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
+    @Synchronized fun diagnostics(): String = "OktoDrive TS ${BuildConfig.VERSION_NAME} / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
@@ -338,19 +338,41 @@ internal class TeamSpeakConnection(private val context: Context) {
         }
     }
 
+    private val closeCallbacks = mutableListOf<() -> Unit>()
+    private var closed = false
+
     fun close(done: (() -> Unit)? = null) {
-        closing = true
+        synchronized(this) {
+            if (closed) {
+                done?.invoke()
+                return
+            }
+            if (done != null) closeCallbacks.add(done)
+            if (closing) return
+            closing = true
+        }
         audio?.release()
         worker.execute {
-            note("Disconnect requested")
-            audio?.close(); audio = null
-            command("disconnect") { socket?.disconnect() }
-            runCatching { socket?.close() }
-            socket = null
-            note("Disconnected")
-            if (networkCallbackRegistered) { runCatching { connectivity.unregisterNetworkCallback(networkCallback) }; networkCallbackRegistered = false }
-            watchdog.shutdownNow()
-            done?.invoke()
+            try {
+                note("Disconnect requested")
+                audio?.close()
+                audio = null
+                command("disconnect") { socket?.disconnect() }
+                runCatching { socket?.close() }
+                socket = null
+                note("Disconnected")
+            } finally {
+                if (networkCallbackRegistered) {
+                    runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+                    networkCallbackRegistered = false
+                }
+                watchdog.shutdownNow()
+                val callbacks = synchronized(this) {
+                    closed = true
+                    closeCallbacks.toList().also { closeCallbacks.clear() }
+                }
+                callbacks.forEach { runCatching { it() } }
+            }
         }
         worker.shutdown()
     }

@@ -163,7 +163,7 @@ internal object RemoteDiagnostics {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 8, 32, 8)
         }
-        val url = EditText(a).apply { hint = "Google Apps Script /exec"; setSingleLine(); setText(p.getString("url", "")) }
+        val url = EditText(a).apply { hint = "Google Apps Script /exec"; setSingleLine(); setText(p.getString("url", BuildConfig.LOG_ENDPOINT)) }
         val secret = EditText(a).apply {
             hint = "Loggnøkkel (tom = behold)"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
