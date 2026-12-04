@@ -1,6 +1,9 @@
 package no.oktodrive.app
 
 import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
 import com.github.manevolent.ts3j.audio.Microphone
 import com.github.manevolent.ts3j.enums.CodecType
 import com.github.manevolent.ts3j.protocol.socket.client.LocalTeamspeakClientSocket
@@ -145,7 +148,18 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         runCatching { recording?.stop() }
         log("PTT released; TX total=${tx.get()}")
     }
+    private fun enableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
+        val effect = runCatching(create).getOrNull()
+        val enabled = effect?.let {
+            runCatching { it.enabled || it.setEnabled(true) == AudioEffect.SUCCESS && it.enabled }.getOrDefault(false)
+        } ?: false
+        log("TX microphone effect $name enabled=$enabled")
+        return effect
+    }
+
     private fun capture(token: Int) {
+        var echoCanceler: AudioEffect? = null
+        var noiseSuppressor: AudioEffect? = null
         var record: AudioRecord? = null
         var encoder: MediaCodec? = null
         try {
@@ -154,6 +168,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
+            if (!talking || token != generation || !running) return
+            val sessionId = record.audioSessionId
+            echoCanceler = enableMicEffect("echo cancellation") {
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sessionId) else null
+            }
+            noiseSuppressor = enableMicEffect("noise suppression") {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sessionId) else null
+            }
             if (!talking || token != generation || !running) return
             record.startRecording(); log("Microphone started")
             val pcm = ByteArray(1920)
@@ -186,7 +208,11 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             }
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally {
-            runCatching { record?.stop() }; runCatching { record?.release() }; recording = null
+            runCatching { record?.stop() }
+            runCatching { noiseSuppressor?.release() }
+            runCatching { echoCanceler?.release() }
+            runCatching { record?.release() }
+            recording = null
             runCatching { encoder?.release() }
             synchronized(this) { if (token == generation) { talking = false; outgoing.clear() } }
             log("Microphone stopped")
