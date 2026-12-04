@@ -23,6 +23,7 @@ internal object DiagnosticJournal {
                     if (!file.renameTo(previous)) file.delete()
                 }
                 file.appendText(line, Charsets.UTF_8)
+                runCatching { RemoteDiagnostics.append(app, line) }
             }
         }
     }
