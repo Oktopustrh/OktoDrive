@@ -18,16 +18,3 @@ internal class HardwareButtonState {
         return wasHeld
     }
 }
-
-/** Measured on Inrico TM-7Plus, Android 7/API 24. repeatCount is never a key code. */
-internal object Tm7PlusButtons {
-    val bindings = mapOf(
-        "ptt" to HardwareButton(230, 230),
-        "up" to HardwareButton(19, 105),
-        "down" to HardwareButton(20, 106)
-    )
-
-    fun isDevice(model: String): Boolean =
-        model.replace("-", "").replace("_", "").replace(" ", "")
-            .equals("TM7Plus", ignoreCase = true)
-}
