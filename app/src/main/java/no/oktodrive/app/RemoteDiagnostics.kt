@@ -3,8 +3,6 @@ package no.oktodrive.app
 import android.content.Context
 import android.app.Activity
 import android.app.AlertDialog
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.Toast
 import android.util.Base64
 import java.io.File
@@ -38,6 +36,11 @@ internal object RemoteDiagnostics {
             u.userInfo == null && u.query == null && u.ref == null &&
             u.path.matches(Regex("/macros/s/[A-Za-z0-9_-]+/exec"))
     }.getOrDefault(false)
+    private fun allowed(c: Context): Boolean {
+        val p = prefs(c)
+        return if (p.contains("consent")) p.getBoolean("consent", false)
+        else p.getString("url", "") == BuildConfig.LOG_ENDPOINT && p.contains("token")
+    }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey("oktodrive-log-token", null) as? SecretKey)?.let { return it }
@@ -86,8 +89,8 @@ internal object RemoteDiagnostics {
         return s
     }
     fun append(c: Context, line: String) {
-        if (!valid(prefs(c).getString("url", "").orEmpty())) return
         synchronized(lock) {
+            if (!allowed(c)) return
             val f = active(c)
             if (f.length() >= LIMIT) {
                 val p = prefs(c)
@@ -128,10 +131,28 @@ internal object RemoteDiagnostics {
     }
     private fun flush(c: Context) {
         val p = prefs(c)
-        val endpoint = p.getString("url", "").orEmpty()
+        val endpoint = BuildConfig.LOG_ENDPOINT
         val credential = token(c)
-        if (!valid(endpoint) || credential.isBlank()) return
+        if (!allowed(c) || !valid(endpoint) || credential.isBlank()) return
+        if (p.getBoolean("device_enrollment", false)) {
+            try {
+                val label = c.getSharedPreferences("server_settings", Context.MODE_PRIVATE)
+                    .getString("name", "").orEmpty()
+                val request = JSONObject().put("action", "enroll").put("device", device(c))
+                    .put("token", credential).put("label", label)
+                val response = JSONObject(post(endpoint, request.toString()))
+                require(response.optBoolean("ok"))
+                if (!response.optBoolean("approved")) {
+                    p.edit().putString("status", "Venter på godkjenning av radioen").apply()
+                    return
+                }
+            } catch (e: Exception) {
+                p.edit().putString("status", "Kunne ikke registrere radioen – prøver igjen").apply()
+                return
+            }
+        }
         val batch = synchronized(lock) {
+            if (!allowed(c)) return
             val out = staged(c)
             if (!out.exists()) {
                 val f = active(c)
@@ -147,6 +168,7 @@ internal object RemoteDiagnostics {
         val id = MessageDigest.getInstance("SHA-256").digest(batch.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         try {
+            if (!allowed(c)) return
             val body = JSONObject().put("token", credential).put("device", device(c))
                 .put("batch", id).put("version", BuildConfig.VERSION_NAME).put("log", batch)
             val ack = JSONObject(post(endpoint, body.toString()))
@@ -157,49 +179,48 @@ internal object RemoteDiagnostics {
             p.edit().putString("status", "Ikke levert – lagret for nytt forsøk (" + e.javaClass.simpleName + ")").apply()
         }
     }
+    fun offerConsent(a: Activity) {
+        val p = prefs(a)
+        if (!p.contains("consent") && !allowed(a) && !a.isFinishing && !a.isDestroyed) configure(a)
+    }
+
     fun configure(a: Activity) {
         val p = prefs(a)
-        val layout = LinearLayout(a).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 8, 32, 8)
+        if (allowed(a)) {
+            AlertDialog.Builder(a).setTitle("Automatisk testlogg")
+                .setMessage(p.getString("status", "Logging er godkjent"))
+                .setPositiveButton("Send nå") { _, _ -> request(a) }
+                .setNeutralButton("Slå av") { _, _ -> disable(a) }
+                .setNegativeButton("Lukk", null).show()
+            return
         }
-        val url = EditText(a).apply { hint = "Google Apps Script /exec"; setSingleLine(); setText(p.getString("url", BuildConfig.LOG_ENDPOINT)) }
-        val secret = EditText(a).apply {
-            hint = "Loggnøkkel (tom = behold)"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        layout.addView(url)
-        layout.addView(secret)
-        AlertDialog.Builder(a).setTitle("Automatisk testlogg")
-            .setMessage(p.getString("status", "Ikke aktivert") + "\nTekniske logger sendes privat. Ingen taleopptak.")
-            .setView(layout)
-            .setPositiveButton("Aktiver / send") { _, _ ->
-                val endpoint = url.text.toString().trim()
-                val credential = secret.text.toString().trim()
-                if (!valid(endpoint) || (credential.isBlank() && token(a).isBlank())) {
-                    Toast.makeText(a, "Mangler gyldig adresse eller loggnøkkel", Toast.LENGTH_LONG).show()
-                } else {
-                    runCatching {
-                        synchronized(lock) {
-                            val old = p.getString("url", "").orEmpty()
-                            if (old != endpoint && old.isNotBlank()) {
-                                active(a).delete(); staged(a).delete()
-                            }
-                            val edit = p.edit().putString("url", endpoint)
-                            if (credential.isNotBlank()) edit.putString("token", encrypt(credential))
-                            check(edit.commit())
-                        }
-                        start(a)
-                        request(a)
-                        Toast.makeText(a, "Loggopplasting aktivert", Toast.LENGTH_SHORT).show()
-                    }.onFailure { Toast.makeText(a, "Kunne ikke lagre loggoppsett", Toast.LENGTH_LONG).show() }
-                }
+        AlertDialog.Builder(a).setTitle("Godkjenner du logging?")
+            .setMessage("Appen sender tekniske feillogger og radionavnet ditt til den private testloggen. Taleopptak sendes ikke. Du kan slå av logging i innstillingene.")
+            .setPositiveButton("Ja") { _, _ ->
+                runCatching {
+                    synchronized(lock) {
+                        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+                        val value = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+                        check(p.edit().putBoolean("consent", true).putBoolean("device_enrollment", true)
+                            .putString("url", BuildConfig.LOG_ENDPOINT).putString("token", encrypt(value))
+                            .putString("status", "Registrerer radioen …").commit())
+                    }
+                    DiagnosticJournal.write(a, "APP diagnostic logging enabled")
+                    start(a)
+                    request(a)
+                }.onFailure { Toast.makeText(a, "Kunne ikke aktivere logging", Toast.LENGTH_LONG).show() }
             }
-            .setNeutralButton("Deaktiver") { _, _ ->
-                synchronized(lock) {
-                    p.edit().remove("url").remove("token").remove("status").remove("dropped").commit()
-                    active(a).delete(); staged(a).delete()
-                }
-            }.setNegativeButton("Lukk", null).show()
+            .setNegativeButton("Nei") { _, _ -> disable(a) }
+            .show()
+    }
+
+    private fun disable(c: Context) {
+        synchronized(lock) {
+            prefs(c).edit().putBoolean("consent", false)
+                .remove("url").remove("token").remove("device").remove("device_enrollment")
+                .remove("status").remove("dropped").commit()
+            active(c).delete()
+            staged(c).delete()
+        }
     }
 }
