@@ -96,8 +96,9 @@ function doPost(e) {
       const name = x.device + '_' + x.batch + '.txt';
       const files = folder.getFilesByName(name);
       const file = files.hasNext() ? files.next() : folder.createFile(name, x.log, MimeType.PLAIN_TEXT);
-      const errors = x.log.split('\n').filter(l => /failed|error|timeout|denied|disconnect|overflow|EPERM/i.test(l)).length;
-      sh.appendRow([new Date().toISOString(),x.device,x.version,x.batch,x.log.split('\n').filter(Boolean).length,errors,file.getUrl()]);
+      const errors = x.log.split('\n').filter(l => /CRASH|UI_STALL delay|COMMAND FAILED|RX error|TX error|LOGIN_FAILURE|UPLOAD_FAILED|overflow|EPERM|error=synthetic/i.test(l)).length;
+      sh.getRange(sh.getLastRow()+1,3).setNumberFormat('@');
+      sh.appendRow([new Date().toISOString(),x.device,"'" + x.version,x.batch,x.log.split('\n').filter(Boolean).length,errors,file.getUrl()]);
       SpreadsheetApp.flush();
     }
     return reply_({ok:true,batch:x.batch});

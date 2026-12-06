@@ -7,6 +7,7 @@ internal data class HardwareButton(val keyCode: Int, val scanCode: Int) {
 
 internal class HardwareButtonState {
     private var held = false
+    fun isHeld() = held
     fun press(repeat: Int): Boolean {
         if (held || repeat != 0) return false
         held = true

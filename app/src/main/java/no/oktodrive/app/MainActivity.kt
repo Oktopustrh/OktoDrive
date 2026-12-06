@@ -56,19 +56,19 @@ class MainActivity : Activity() {
     private val disabledText = Color.rgb(150, 164, 184)
 
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
-    private val hardwareStates = listOf("ptt","up","down","mute","f1","f2","f3").associateWith { HardwareButtonState() }
+    private val hardwareStates = listOf("ptt","up","down","mute","f1","f2","f3","left","right").associateWith { HardwareButtonState() }
     private var learnAction: String? = null
     private var learnDialog: AlertDialog? = null
     private var learnedDown: HardwareButton? = null
     private var learnedEvent = false
     private var learnSaved = false
-    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3")
+    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3", "Venstre", "Høyre")
     private fun radioLayout() = prefs.getString("screen_mode", "") == "radio"
 
     private fun chooseScreenMode(firstRun: Boolean, done: () -> Unit = {}) {
-        AlertDialog.Builder(this).setTitle("Bruker du radio eller telefon?")
-            .setItems(arrayOf("Radio", "Telefon")) { _, choice ->
-                prefs.edit().putString("screen_mode", if (choice == 0) "radio" else "phone").apply()
+        AlertDialog.Builder(this).setTitle("Velg enhetstype")
+            .setItems(arrayOf("Fastmontert radio", "Håndholdt radio", "Mobiltelefon / nettbrett")) { _, choice ->
+                prefs.edit().putString("screen_mode", if (choice < 2) "radio" else "phone").putString("device_profile", listOf("fixed","handheld","mobile")[choice]).apply()
                 done()
             }
             .setCancelable(!firstRun)
@@ -86,8 +86,11 @@ class MainActivity : Activity() {
         }
         e.putInt("ts_button_${action}_code",key.keyCode).putInt("ts_button_${action}_scan",key.scanCode).apply()
     }
-    private fun stopHardwarePtt() {
+    private var pttNeedsRelease = false
+    private fun stopHardwarePtt(requireRelease: Boolean = true) {
+        if (requireRelease && (hardwareStates["ptt"]?.isHeld() == true || ts?.isTransmitting() == true)) pttNeedsRelease = true
         hardwareStates.values.forEach { it.release() }
+        hardwarePressedAt.clear(); hardwareDownSource.clear()
         stopBrowseHold(true)
         ts?.releasePtt()
         if (::pttButton.isInitialized) {
@@ -96,6 +99,7 @@ class MainActivity : Activity() {
         }
     }
     private fun startRadioPtt() {
+        if (pttNeedsRelease) return
         if (ts?.connected() != true || tsBusy || mutedSpeaker || afkPending) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),902)
@@ -107,7 +111,7 @@ class MainActivity : Activity() {
     private var beforeAfk: Int? = null
     private var afkPending = false
     private fun refreshMuteUi() {
-        screenRoot?.setBackgroundColor(if (mutedSpeaker) Color.rgb(60, 36, 22) else Color.rgb(32, 32, 32))
+        screenRoot?.setBackgroundColor(if (mutedSpeaker) if (prefs.getBoolean("mute_green", false)) Color.rgb(22, 48, 32) else Color.rgb(60, 36, 22) else Color.rgb(32, 32, 32))
         if (::muteButton.isInitialized) muteButton.text = if (afkPending) "BYTTER KANAL …" else if (mutedSpeaker) "UNMUTE – TILBAKE" else "MUTE – AFK"
         if (::muteButton.isInitialized) muteButton.isEnabled = mumbleConnected && !afkPending
         if (::pttButton.isInitialized) pttButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
@@ -119,7 +123,7 @@ class MainActivity : Activity() {
         if (!client.connected() || tsBusy || afkPending) return
         val afk = snapshot.channels.firstOrNull { it.name.trim().equals("AFK",true) && !it.decorative }?.id
         if (afk == null) { Toast.makeText(this,"Fant ikke AFK-rom",Toast.LENGTH_SHORT).show(); return }
-        val entering = !mutedSpeaker
+        val entering = beforeAfk == null && snapshot.activeId != afk
         val target = if (entering) afk else beforeAfk
         if (entering) {
             beforeAfk = snapshot.activeId?.takeIf { it != afk }
@@ -155,11 +159,11 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val action = learnAction
         if (action != null) {
-            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER)) return super.dispatchKeyEvent(event)
+            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER, android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) return super.dispatchKeyEvent(event)
             learnedEvent = true
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) learnedDown = HardwareButton(event.keyCode,event.scanCode)
-            if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled && learnedDown?.matches(event.keyCode,event.scanCode) == true) {
-                val key = learnedDown!!
+            if ((event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled && (learnedDown?.matches(event.keyCode,event.scanCode) == true || action != "ptt" && event.keyCode in listOf(19,20))) || action != "ptt" && event.keyCode == 27 && event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val key = learnedDown ?: HardwareButton(event.keyCode, event.scanCode)
                 val conflict = hardwareStates.keys.firstOrNull { it != action && binding(it) == key }
                 if (conflict != null) {
                     learnDialog?.setMessage("Knappen er allerede i bruk: " + hardwareLabels[hardwareStates.keys.toList().indexOf(conflict)] + ". Velg en annen knapp.")
@@ -177,22 +181,8 @@ class MainActivity : Activity() {
             }
             return true
         }
-        if (setupPanelOrConnecting()) return super.dispatchKeyEvent(event)
-        for ((name,state) in hardwareStates) {
-            if (binding(name)?.matches(event.keyCode,event.scanCode) != true) continue
-            if (event.action == android.view.KeyEvent.ACTION_DOWN && state.press(event.repeatCount)) {
-                ts?.logUi("Hardware down action=$name key=${event.keyCode} scan=${event.scanCode}")
-                if (name == "ptt") startRadioPtt()
-                if (name == "up" || name == "down") startBrowseHold(if (name == "up") -1 else 1)
-            }
-            if (event.action == android.view.KeyEvent.ACTION_UP && state.release()) {
-                ts?.logUi("Hardware up action=$name cancelled=${event.isCanceled}")
-                if (name == "ptt") stopHardwarePtt()
-                else if (name == "up" || name == "down") stopBrowseHold(event.isCanceled)
-                else if (!event.isCanceled) when (name) { "mute" -> toggleRadioMute(); "f1" -> selectFavorite(1); "f2" -> selectFavorite(2); "f3" -> selectFavorite(3) }
-            }
-            return true
-        }
+        DiagnosticJournal.write(this, "HW action=${event.action} key=${event.keyCode} scan=${event.scanCode} source=${event.source} device=${event.deviceId} repeat=${event.repeatCount} cancelled=${event.isCanceled}")
+        if (handleHardwareSignal(event.keyCode, event.scanCode, event.action, event.repeatCount, event.isCanceled, "key")) return true
         return super.dispatchKeyEvent(event)
     }
     private fun setupPanelOrConnecting() = connecting || !::setupPanel.isInitialized || setupPanel.visibility == View.VISIBLE || ts?.connected() != true
@@ -213,7 +203,18 @@ class MainActivity : Activity() {
                             edit.apply()
                             configureButtons()
                         }.show()
-                    else -> learnButton(actions[i])
+                    else -> {
+                        val action = actions[i]
+                        val options = if (action == "ptt") arrayOf("Lær inn PTT", "Slett tildeling") else arrayOf("Lær inn knapp", "Kort trykk", "Langt trykk", "Slett tildeling")
+                        AlertDialog.Builder(this).setTitle(hardwareLabels[i]).setItems(options) { _, choice ->
+                            when {
+                                choice == 0 -> learnButton(action)
+                                choice == options.lastIndex -> prefs.edit().putInt("ts_button_${action}_code", -2).putInt("ts_button_${action}_scan", -2).remove("button_${action}_short").remove("button_${action}_long").apply()
+                                choice == 1 -> programAction(action)
+                                choice == 2 -> programAction(action, true)
+                            }
+                        }.show()
+                    }
                 }
             }.setNegativeButton("Lukk", null).show()
     }
@@ -238,7 +239,7 @@ class MainActivity : Activity() {
             }
         }
         dialog.setOnKeyListener { _, _, event ->
-            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER)) false
+            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER, android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) false
             else this@MainActivity.dispatchKeyEvent(event)
         }
         dialog.setOnDismissListener {
@@ -311,6 +312,7 @@ class MainActivity : Activity() {
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
     private fun applyAudioSettings() {
+        ts?.setAudioOptions(prefs.getInt("tx_gain", 100) / 100f, prefs.getBoolean("noise_reduction", true), prefs.getBoolean("echo_cancellation", true), prefs.getInt("tx_bitrate", 24000))
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setAudioProcessing(prefs.getBoolean("rx_agc", true), prefs.getBoolean("tx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
@@ -337,12 +339,29 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
             })
         })
-        for ((key, label) in listOf("rx_agc" to "Automatisk mottaksnivå (RX)", "tx_agc" to "Mikrofon AGC (TX) – neste PTT")) {
+        for ((key, label) in listOf("rx_agc" to "Automatisk mottaksnivå (RX)", "tx_agc" to "Mikrofon AGC (TX) – neste PTT", "noise_reduction" to "Støyreduksjon – neste PTT", "echo_cancellation" to "Ekko / romklangfilter – neste PTT")) {
             panel.addView(android.widget.CheckBox(this).apply {
                 text = label; isChecked = prefs.getBoolean(key, true)
                 setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply(); applyAudioSettings() }
             })
         }
+        panel.addView(text("Mikrofonnivå (0–200 %)", 18f, navy))
+        panel.addView(android.widget.SeekBar(this).apply {
+            max = 200; progress = prefs.getInt("tx_gain", 100)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) { prefs.edit().putInt("tx_gain", value).apply(); applyAudioSettings() } }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        })
+        panel.addView(Button(this).apply { text = "Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s"; isAllCaps = false
+            setOnClickListener { val rates = intArrayOf(12000,16000,24000,32000,48000)
+                AlertDialog.Builder(this@MainActivity).setTitle("Bitrate fra neste PTT")
+                    .setItems(rates.map { "$it bit/s" }.toTypedArray()) { _, i -> prefs.edit().putInt("tx_bitrate", rates[i]).apply(); applyAudioSettings(); text = "Sendebitrate: ${rates[i]/1000} kbit/s" }.show()
+            }
+        })
+        panel.addView(text("Standard 24 kbit/s. Automatisk bitrate er ikke aktivert uten pålitelige målinger av forbindelsen.", 14f, muted))
+        panel.addView(Button(this).apply { text = "Lydruting / Bluetooth-mikrofon"; setOnClickListener { showBluetooth() } })
         val scrolling = ScrollView(this).apply { addView(panel) }
         AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
@@ -362,6 +381,8 @@ class MainActivity : Activity() {
         ts = null
         DiagnosticJournal.write(this, "APP destroy")
         DiagnosticJournal.requestUpload(this)
+        audioRoute?.close()
+        runCatching { unregisterReceiver(radioSignals) }
         super.onDestroy()
     }
 
@@ -460,6 +481,7 @@ class MainActivity : Activity() {
         return cm.getNetworkCapabilities(network)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }
     private fun scheduleReconnect() {
+        if (!prefs.getBoolean("auto_reconnect", true)) { reconnecting = false; return }
         val profile = sessionProfile ?: return
         if (!reconnecting || isDestroyed) return
         val delay = minOf(30000L, 3000L * (1L shl minOf(retryCount, 3)))
@@ -516,9 +538,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showDiagnostics() {
-        val log = DiagnosticJournal.read(this).ifBlank { previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics) }
-        AlertDialog.Builder(this).setTitle("Tilkoblingslogg").setMessage(log)
+    private fun showDiagnostics(filter: String = "") {
+        val all = DiagnosticJournal.read(this).ifBlank { previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics) }
+        val log = if (filter.isBlank()) all else all.lineSequence().filter { it.contains(filter, true) }.joinToString("\n")
+        AlertDialog.Builder(this).setTitle("Samlet logg" + if (filter.isBlank()) "" else " · $filter").setMessage(log)
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
                 exportLog = log
@@ -538,6 +561,9 @@ class MainActivity : Activity() {
         if (connecting) return
         DiagnosticJournal.write(this, "LOGIN_REQUEST model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} rxGain=${receiveGain()} rxAgc=${prefs.getBoolean("rx_agc",true)} txAgc=${prefs.getBoolean("tx_agc",true)} reconnect=$reconnecting")
         DiagnosticJournal.requestUpload(this)
+        if (!reconnecting && host.lowercase().trimEnd('.') !in setOf("ts.veiensvenner.no", "veiensvenner.no")) {
+            Toast.makeText(this, "Ekstern server: $host. Teknisk diagnostikk inkluderer serveradresse, port og appversjon.", Toast.LENGTH_LONG).show()
+        }
         if (!reconnecting) {
             sessionProfile = TeamSpeakTestProfile(host, port, name)
             sessionPassword = password
@@ -651,17 +677,36 @@ class MainActivity : Activity() {
     private lateinit var setupPanel: LinearLayout
     private fun toggleSetup() { setupPanel.visibility = if (setupPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
     private var mutedSpeaker = false
+    private var lastVoiceTime = -1L
+    private var lastVoiceId = -1
+    private var lastVoiceName = ""
+    private var lastVoiceIdentity = ""
     private val speakerTick = object : Runnable {
         override fun run() {
             val client = ts
             if (client != null && mumbleConnected && !client.connected()) { lostConnection(client); return }
             val voice = client?.voiceStatus()
+            if (voice != null && (voice.first != lastVoiceId || voice.second != lastVoiceTime)) {
+                val identity = client?.speakerIdentity(voice.first).orEmpty()
+                val resolved = client?.speakerName(voice.first).orEmpty()
+                if (identity != lastVoiceIdentity || voice.first != lastVoiceId || !resolved.startsWith("Klient ") || lastVoiceName.isBlank()) lastVoiceName = resolved
+                lastVoiceIdentity = identity; lastVoiceId = voice.first; lastVoiceTime = voice.second
+            }
+            if (::serverCountText.isInitialized) {
+                val visible = prefs.getBoolean("show_counts", true)
+                serverCountText.text = if (visible) "▤  ${client?.serverUserCount() ?: "?"}" else ""
+                channelCountText.text = if (visible) "♟  ${client?.channelUserCount() ?: "?"}" else ""
+                favoriteHints.forEachIndexed { index, hint ->
+                    hint.text = if (!prefs.getBoolean("show_hints", true)) "" else hintLabel(index + 1)
+                }
+            }
+            if (::speakerCaption.isInitialized) speakerCaption.text = if (voice != null && android.os.SystemClock.elapsedRealtime()-voice.second < 900) "SNAKKER NÅ" else "SISTE TALER"
             val label = when {
                 afkPending -> "Bytter kanal …"
                 mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
-                voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900 -> "Snakker nå: " + client.speakerName(voice.first)
-                voice != null -> "Siste taler: " + client.speakerName(voice.first)
+                voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900 -> lastVoiceName
+                voice != null -> lastVoiceName
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
             }
@@ -690,7 +735,7 @@ class MainActivity : Activity() {
         holdDirection = 0
         refreshHandler.removeCallbacks(repeatBrowse)
         if (cancel) { refreshHandler.removeCallbacks(finishBrowse); previewId = null; restoreChannelLabel() }
-        else if (previewId != null) { refreshHandler.removeCallbacks(finishBrowse); refreshHandler.postDelayed(finishBrowse, 450) }
+        else if (previewId != null) { refreshHandler.removeCallbacks(finishBrowse); refreshHandler.postDelayed(finishBrowse, 250) }
     }
     private fun restoreChannelLabel() {
         if (!::activeChannelText.isInitialized) return
@@ -710,7 +755,7 @@ class MainActivity : Activity() {
         previewDirection = direction
         activeChannelText.text = next.name
         refreshHandler.removeCallbacks(finishBrowse)
-        if (holdDirection == 0) refreshHandler.postDelayed(finishBrowse, 450)
+        if (holdDirection == 0) refreshHandler.postDelayed(finishBrowse, 250)
     }
     private fun commitBrowse() {
         val target = previewId ?: return
@@ -992,6 +1037,217 @@ class MainActivity : Activity() {
         background = rounded(Color.rgb(44, 44, 44), 18, border)
     }
 
+    private lateinit var serverCountText: TextView
+    private lateinit var channelCountText: TextView
+    private lateinit var speakerCaption: TextView
+    private val favoriteHints = mutableListOf<TextView>()
+    private var audioRoute: AudioRouteController? = null
+    private fun hintLabel(slot: Int): String {
+        val action = if (slot == 4) "mute" else "f$slot"
+        val programmed = prefs.getString("button_${action}_short", null)
+        if (programmed == "none") return "–"
+        if (programmed == "afk" || slot == 4 && programmed == null) return "AFK"
+        val id = programmed?.removePrefix("channel:")?.toIntOrNull() ?: prefs.getInt("favorite_$slot", -1)
+        val name = latestSnapshot?.channels?.firstOrNull { it.id == id }?.name ?: return "–"
+        return when { name.equals("Veiens Venner", true) -> "VV"; name.equals("Følgebil 1", true) -> "F1"; name.equals("Konvoi 1", true) -> "C1"; name.equals("AFK", true) -> "AFK"; else -> name.take(10) }
+    }
+    private fun applyScreenSettings() {
+        if (prefs.getBoolean("keep_awake", true)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val brightness = prefs.getInt("brightness", -1)
+        window.attributes = window.attributes.apply { screenBrightness = if (brightness < 0) -1f else brightness.coerceIn(5, 100) / 100f }
+    }
+    private fun showBluetooth() {
+        AlertDialog.Builder(this).setTitle("Bluetooth-mikrofon / lydruting")
+            .setMessage(audioRoute?.summary() ?: "Lydruting utilgjengelig")
+            .setPositiveButton("Velg lydrute") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Lydinngang og utgang")
+                    .setItems(arrayOf("Systemets standard", "Høyttaler", "Bluetooth samtalelyd (SCO)")) { _, i ->
+                        stopHardwarePtt()
+                        prefs.edit().putString("audio_route", listOf("system", "speaker", "bluetooth")[i]).apply()
+                        if (i == 2 && Build.VERSION.SDK_INT >= 31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), 903)
+                        else audioRoute?.apply()
+                    }.show()
+            }.setNeutralButton("Bluetooth-oppsett") { _, _ -> startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            .setNegativeButton("Lukk", null).show()
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 903) audioRoute?.apply()
+    }
+    private fun installModelDefaults() {
+        val model = (Build.MANUFACTURER + " " + Build.MODEL).lowercase()
+        val b8000 = model.contains("ysf")
+        val tm7 = model.contains("tm-7") || model.contains("tm7")
+        if (!prefs.contains("device_profile") && prefs.contains("screen_mode"))
+            prefs.edit().putString("device_profile", if (radioLayout()) "fixed" else "mobile").apply()
+        val defaults = when {
+            b8000 -> mapOf("up" to HardwareButton(19,103), "down" to HardwareButton(20,108), "left" to HardwareButton(21,105), "right" to HardwareButton(22,106), "mute" to HardwareButton(27,102))
+            tm7 -> mapOf("up" to HardwareButton(19,105), "down" to HardwareButton(20,106), "f1" to HardwareButton(131,59), "f2" to HardwareButton(132,60), "f3" to HardwareButton(133,61), "mute" to HardwareButton(134,62))
+            else -> emptyMap()
+        }
+        defaults.forEach { (action, key) ->
+            if (!prefs.contains("ts_button_${action}_code") && hardwareStates.keys.none { binding(it) == key }) saveBinding(action, key)
+        }
+    }
+    private val radioSignals = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val match = Regex("android.intent.action.P([1-4])\\.(down|up)").matchEntire(action) ?: return
+            val slot = match.groupValues[1].toInt()
+            DiagnosticJournal.write(this@MainActivity, "HW VENDOR action=$action source=broadcast")
+            val keyAction = if (match.groupValues[2] == "down") android.view.KeyEvent.ACTION_DOWN else android.view.KeyEvent.ACTION_UP
+            handleHardwareSignal(130+slot, 58+slot, keyAction, 0, false, "vendor")
+        }
+    }
+    private fun registerRadioSignals() {
+        val filter = android.content.IntentFilter()
+        for (i in 1..4) for (edge in listOf("down", "up")) filter.addAction("android.intent.action.P$i.$edge")
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(radioSignals, filter, RECEIVER_EXPORTED)
+        else { @Suppress("DEPRECATION") registerReceiver(radioSignals, filter) }
+    }
+    private fun programAction(action: String, long: Boolean = false) {
+        if (action == "ptt") { Toast.makeText(this, "PTT beholdes som hold-og-slipp", Toast.LENGTH_SHORT).show(); return }
+        val options = listOf("Valgfri kanal", "AFK av/på", "Mute av/på", "Kanal opp", "Kanal ned", "Ingen funksjon", "Standardfunksjon")
+        val pref = "button_${action}_" + if (long) "long" else "short"
+        AlertDialog.Builder(this).setTitle(if (long) "Langt trykk" else "Kort trykk").setItems(options.toTypedArray()) { _, i ->
+            if (i == 0) {
+                val channels = latestSnapshot?.channels.orEmpty().filter { !it.decorative && !it.locked }
+                AlertDialog.Builder(this).setTitle("Velg kanal").setItems(channels.map { it.name }.toTypedArray()) { _, n -> prefs.edit().putString(pref, "channel:${channels[n].id}").apply() }.show()
+            } else prefs.edit().apply {
+                if (i == 6) remove(pref) else putString(pref, listOf("", "afk", "mute", "up", "down", "none")[i])
+            }.apply()
+        }.show()
+    }
+    private fun performProgrammedAction(name: String, long: Boolean = false) {
+        if (name == "ptt") return
+        val action = prefs.getString("button_${name}_" + if (long) "long" else "short", null)
+        when {
+            action == "none" -> Unit
+            action?.startsWith("channel:") == true -> action.removePrefix("channel:").toIntOrNull()?.let(::selectTsChannel)
+            action == "afk" || action == null && name == "mute" && !long -> toggleRadioMute()
+            action == "mute" -> {
+                stopHardwarePtt(); mutedSpeaker = !mutedSpeaker; applyAudioSettings(); refreshMuteUi()
+                ts?.logUi("Mute enabled=$mutedSpeaker")
+            }
+            action == "up" || action == null && name == "up" && !long -> browseChannel(-1)
+            action == "down" || action == null && name == "down" && !long -> browseChannel(1)
+            action == null && name.startsWith("f") && !long -> name.drop(1).toIntOrNull()?.let(::selectFavorite)
+        }
+    }
+    private val hardwarePressedAt = mutableMapOf<String, Long>()
+    private val lastHardwareEdge = mutableMapOf<String, Pair<String, Long>>()
+    private val hardwareDownSource = mutableMapOf<String, String>()
+    private fun handleHardwareSignal(code: Int, scan: Int, action: Int, repeat: Int, cancelled: Boolean, source: String): Boolean {
+        if (setupPanelOrConnecting() || !hasWindowFocus()) return false
+        val name = hardwareStates.keys.firstOrNull { binding(it)?.matches(code, scan) == true } ?: return false
+        val state = hardwareStates.getValue(name)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val edge = "$name:$action"
+        val previous = lastHardwareEdge[edge]
+        if (previous != null && previous.first != source && now-previous.second < 160) return true
+        lastHardwareEdge[edge] = source to now
+        if (action == android.view.KeyEvent.ACTION_DOWN && state.press(repeat)) {
+            hardwarePressedAt[name] = now; hardwareDownSource[name] = source
+            if (name == "ptt") startRadioPtt()
+            else if (code == 27) performProgrammedAction(name) // Camera firmware may cancel ACTION_UP.
+            else if (name in listOf("up", "down") && !prefs.contains("button_${name}_short") && !prefs.contains("button_${name}_long")) startBrowseHold(if (name == "up") -1 else 1)
+        }
+        if (action == android.view.KeyEvent.ACTION_UP) {
+            // Accept the first release even if another transport supplied the press.
+            val held = state.release()
+            val began = hardwarePressedAt.remove(name)
+            hardwareDownSource.remove(name)
+            if (name == "ptt") { pttNeedsRelease = false; stopHardwarePtt(false) }
+            else if (code != 27 && !cancelled) {
+                if (name in listOf("up", "down") && !prefs.contains("button_${name}_short") && !prefs.contains("button_${name}_long")) {
+                    if (held) stopBrowseHold(false) else performProgrammedAction(name)
+                } else if (held) performProgrammedAction(name, began != null && now-began >= 600 && prefs.contains("button_${name}_long"))
+            } else if (cancelled) stopBrowseHold(true)
+        }
+        return true
+    }
+    private fun editFavorite(slot: Int) {
+        val channels = latestSnapshot?.channels.orEmpty().filter { !it.decorative && !it.locked }
+        AlertDialog.Builder(this).setTitle("P$slot – favoritt")
+            .setItems((listOf("Slett", "Flytt til annen plass") + channels.map { it.name }).toTypedArray()) { _, i ->
+                when(i) {
+                    0 -> prefs.edit().remove("favorite_$slot").apply()
+                    1 -> AlertDialog.Builder(this).setTitle("Bytt plass med")
+                        .setItems((1..3).map { "P$it" }.toTypedArray()) { _, to ->
+                            val a = prefs.getInt("favorite_$slot", -1); val b = prefs.getInt("favorite_${to+1}", -1)
+                            prefs.edit().putInt("favorite_$slot", b).putInt("favorite_${to+1}", a).apply()
+                        }.show()
+                    else -> prefs.edit().putInt("favorite_$slot", channels[i-2].id).apply()
+                }
+            }.show()
+    }
+    private fun showSettings(updateScreen: () -> Unit) {
+        stopHardwarePtt()
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(8)) }
+        fun category(title: String, content: (LinearLayout) -> Unit) {
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+            val button = Button(this).apply { text = "▸ $title"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setOnClickListener { val open = body.visibility != View.VISIBLE; body.visibility = if (open) View.VISIBLE else View.GONE; text = (if (open) "▾ " else "▸ ") + title }
+            }
+            panel.addView(button); content(body); panel.addView(body)
+        }
+        fun item(body: LinearLayout, title: String, action: () -> Unit) { body.addView(Button(this).apply { text = title; isAllCaps = false; setOnClickListener { action() } }) }
+        fun check(body: LinearLayout, title: String, key: String, default: Boolean = true, changed: () -> Unit = {}) {
+            body.addView(android.widget.CheckBox(this).apply { text = title; isChecked = prefs.getBoolean(key, default); setOnCheckedChangeListener { _, enabled -> prefs.edit().putBoolean(key, enabled).apply(); changed() } })
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Innstillinger · ${BuildConfig.VERSION_NAME}")
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Lukk", null).create()
+        category("Tilkobling") { body ->
+            item(body,"Server / port") {
+                val edit = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val (hb, host) = field("Server", prefs.getString("ts_host", "ts.veiensvenner.no").orEmpty()); edit.addView(hb)
+                val (pb, port) = field("Port", prefs.getInt("ts_port",9987).toString()); port.inputType = 2; edit.addView(pb)
+                AlertDialog.Builder(this).setTitle("Neste tilkobling").setView(edit).setPositiveButton("Lagre") { _, _ ->
+                    val value = port.text.toString().toIntOrNull()
+                    if (host.text.isNotBlank() && value != null && value in 1..65535) prefs.edit().putString("ts_host", host.text.toString().trim()).putInt("ts_port", value).apply()
+                }.setNegativeButton("Avbryt",null).show()
+            }
+            item(body,"Kallenavn / tilkobling") { dialog.dismiss(); setupPanel.visibility = View.VISIBLE }
+            item(body,"Identitet") { AlertDialog.Builder(this).setTitle("TeamSpeak-identitet").setMessage("Eksisterende identitet beholdes ved oppdatering. Identitetsfilen lagres privat på enheten.").setPositiveButton("Lukk", null).show() }
+            check(body,"Automatisk tilkobling", "resume_session")
+            check(body,"Automatisk reconnect", "auto_reconnect")
+            item(body,"Velg kanal") { showChannelPicker() }; item(body,"Brukere i kanalen") { showChannelUsers() }
+            item(body,"Logg av") { dialog.dismiss(); logout() }
+        }
+        category("Favorittkanaler") { body -> for (slot in 1..3) item(body,favoriteLabel(slot)) { editFavorite(slot) } }
+        category("Radioknapper") { body ->
+            item(body,"Enhetsprofil") { chooseScreenMode(false, updateScreen) }
+            item(body,"Programmer / endre / slett knapp") { configureButtons() }
+            item(body,"Knappediagnostikk") { captureRadioButtons() }
+            item(body,"Bluetooth-mikrofon") { showBluetooth() }
+        }
+        category("Skjermoppsett") { body ->
+            item(body,"Enhetstype / radiovisning") { chooseScreenMode(false, updateScreen) }
+            check(body,"Start ved oppstart av enheten", "start_on_boot")
+            check(body,"Hold skjermen våken", "keep_awake", changed = ::applyScreenSettings)
+            check(body,"Vis brukertall", "show_counts")
+            check(body,"Vis P1–P4-ledetekster", "show_hints")
+            check(body,"Mørk grønn mute-farge", "mute_green", false, ::refreshMuteUi)
+            item(body,"Lysstyrke") { val bar = android.widget.SeekBar(this).apply { max = 100; progress = prefs.getInt("brightness", 50).coerceAtLeast(5) }
+                AlertDialog.Builder(this).setTitle("Skjermlysstyrke").setView(bar).setPositiveButton("Lagre") { _, _ -> prefs.edit().putInt("brightness",bar.progress.coerceAtLeast(5)).apply(); applyScreenSettings() }.setNeutralButton("Automatisk") { _, _ -> prefs.edit().remove("brightness").apply(); applyScreenSettings() }.show()
+            }
+        }
+        category("Lydinnstillinger") { body -> item(body,"RX / TX / AGC / filtre / bitrate") { showReceiveVolume() }; item(body,"Lydruting") { showBluetooth() } }
+        category("Logg og diagnostikk") { body ->
+            val status = text(RemoteDiagnostics.status(this), 14f, muted); body.addView(status)
+            item(body,"Oppdater loggstatus") { status.text = RemoteDiagnostics.status(this) }
+            item(body,"Automatisk opplasting / send testlogg nå") { RemoteDiagnostics.configure(this) }
+            item(body,"Samlet logg / kopier / lagre") { showDiagnostics() }
+            item(body,"Filtrer logg") { val filters = arrayOf("PTT", "RX", "TX", "HW", "NETWORK", "COMMAND", "UPLOAD", "CRASH", "AFK", "BLUETOOTH", "LOGIN")
+                AlertDialog.Builder(this).setTitle("Loggfilter").setItems(filters) { _, n -> showDiagnostics(filters[n]) }.show()
+            }
+            item(body,"Sjekk appoppdatering") { checkForUpdates() }
+        }
+        dialog.show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -999,7 +1255,11 @@ class MainActivity : Activity() {
         DiagnosticJournal.installCrashHandler(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} build=${BuildConfig.VERSION_CODE}")
         DiagnosticJournal.requestUpload(this)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyScreenSettings()
+        installModelDefaults()
+        registerRadioSignals()
+        audioRoute = AudioRouteController(this) { message -> DiagnosticJournal.write(this, message); stopHardwarePtt() }
+        audioRoute?.start()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1008,7 +1268,9 @@ class MainActivity : Activity() {
         }
         screenRoot = root
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
-        setContentView(scroll)
+        val screenFrame = FrameLayout(this)
+        screenFrame.addView(scroll)
+        setContentView(screenFrame)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1062,42 +1324,7 @@ class MainActivity : Activity() {
             val attrs = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless))
             background = attrs.getDrawable(0)
             attrs.recycle()
-            setOnClickListener { anchor ->
-                PopupMenu(this@MainActivity, anchor).apply {
-                    menu.add("Oppsett / tilkobling")
-                    menu.add("Velg kanal")
-                    menu.add("Favorittkanaler")
-                    menu.add("Brukere i kanalen")
-                    menu.add("Tilkoblingslogg")
-                    menu.add("Automatisk testlogg")
-                    menu.add("Radioknapper")
-                    menu.add("Skjermoppsett")
-                    menu.add("Lydinnstillinger")
-                    if (radioLayout()) {
-                        if (logoutButton.isEnabled) menu.add("Logg av")
-                    }
-                    menu.add("Sjekk oppdatering")
-                    menu.add("Om OktoDrive TS")
-                    setOnMenuItemClickListener { item ->
-                        when (item.title.toString()) {
-                            "Oppsett / tilkobling" -> toggleSetup()
-                            "Velg kanal" -> showChannelPicker()
-                            "Favorittkanaler" -> showFavorites()
-                            "Brukere i kanalen" -> showChannelUsers()
-                            "Tilkoblingslogg" -> showDiagnostics()
-                            "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
-                            "Radioknapper" -> configureButtons()
-                            "Skjermoppsett" -> chooseScreenMode(false, updateScreenMode)
-                            "Lydinnstillinger" -> showReceiveVolume()
-                            "Logg av" -> logout()
-                            "Sjekk oppdatering" -> checkForUpdates()
-                            else -> AlertDialog.Builder(this@MainActivity).setTitle("OktoDrive TS").setMessage("Versjon ${BuildConfig.VERSION_NAME} · bygg ${BuildConfig.VERSION_CODE}\n${Build.MANUFACTURER} ${Build.MODEL}").setPositiveButton("Lukk", null).show()
-                        }
-                        true
-                    }
-                    show()
-                }
-            }
+            setOnClickListener { showSettings(updateScreenMode) }
         }
         header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
         root.addView(header)
@@ -1133,7 +1360,7 @@ class MainActivity : Activity() {
                 if (name.isBlank() || name.length > 24 || password.isBlank()) {
                     AlertDialog.Builder(this).setMessage("Skriv fullt navn (maks 24 tegn) og eventuelt testpassord.").setPositiveButton("OK", null).show()
                 } else {
-                    val profile = TeamSpeakTestProfile()
+                    val profile = TeamSpeakTestProfile(host = prefs.getString("ts_host", "ts.veiensvenner.no").orEmpty(), port = prefs.getInt("ts_port", 9987))
                     val lastChannel = prefs.getInt("last_channel", -1).takeIf {
                         it > 0 && name.equals(prefs.getString("name", ""), ignoreCase = true)
                     }
@@ -1167,13 +1394,28 @@ class MainActivity : Activity() {
         channelCard.addView(spacer(14).also { layoutDetails.add(it) })
         activeChannelText = text("Ingen kanal", 32f, navy, true).apply {
             gravity = Gravity.CENTER
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { showChannelPicker() }
             setOnLongClickListener { saveFavoriteDialog(); true }
         }
-        channelCard.addView(activeChannelText)
+        val channelRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        serverCountText = text("▤  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
+        channelRow.addView(serverCountText, LinearLayout.LayoutParams(dp(76), dp(56)))
+        channelRow.addView(activeChannelText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        channelRow.addView(View(this), LinearLayout.LayoutParams(dp(76), 1))
+        channelCard.addView(channelRow)
         channelCard.addView(spacer(10))
-        speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(64) }
-        channelCard.addView(speakerText)
+        speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val speakerRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
+        speakerRow.addView(channelCountText, LinearLayout.LayoutParams(dp(76), dp(64)))
+        val speakerBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        speakerCaption = text("SISTE TALER", 12f, muted).apply { gravity = Gravity.CENTER }
+        speakerBlock.addView(speakerCaption)
+        speakerBlock.addView(speakerText)
+        speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        speakerRow.addView(View(this), LinearLayout.LayoutParams(dp(76), 1))
+        channelCard.addView(speakerRow)
         val nav = LinearLayout(this)
         nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         nav.addView(Button(this).apply { text = "Neste kanal ▶"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
@@ -1241,11 +1483,17 @@ class MainActivity : Activity() {
         channelCard.addView(Button(this).apply { text = "SJEKK OPPDATERING"; setOnClickListener { checkForUpdates() } }
             .also { layoutDetails.add(it) })
         root.addView(channelCard)
+        val labels = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
+        for (slot in 1..4) {
+            val label = text("", 12f, muted).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+            favoriteHints.add(label); labels.addView(label, LinearLayout.LayoutParams(0, dp(24), 1f))
+        }
+        screenFrame.addView(labels, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), Gravity.BOTTOM).apply { leftMargin = dp(12); rightMargin = dp(12) })
 
         updateScreenMode = {
             val compact = radioLayout()
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
-            titleBlock.visibility = if (compact) View.GONE else View.VISIBLE
+            titleBlock.visibility = View.VISIBLE
             headerSpace.visibility = if (compact) View.VISIBLE else View.GONE
             channelCard.background = if (compact) null else rounded(Color.rgb(44, 44, 44), 18, border)
             activeChannelText.isClickable = true
@@ -1253,7 +1501,7 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 26) activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
-            root.setPadding(inset, inset, inset, inset)
+            root.setPadding(inset, inset, inset, inset + dp(30))
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
             channelCard.setPadding(dp(14), dp(if (compact) 8 else 18), dp(14), dp(10))
         }

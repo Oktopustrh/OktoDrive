@@ -4,9 +4,9 @@ import io.github.jaredmdobson.concentus.OpusApplication
 import io.github.jaredmdobson.concentus.OpusEncoder
 
 /** 20 ms, 48 kHz mono fallback for radios without a platform Opus encoder. */
-internal class SoftwareOpusEncoder {
+internal class SoftwareOpusEncoder(private val requestedBitrate: Int = 24000) {
     private val encoder = OpusEncoder(48000, 1, OpusApplication.OPUS_APPLICATION_VOIP).apply {
-        bitrate = 24000
+        bitrate = requestedBitrate.coerceIn(12000, 48000)
         complexity = 3
     }
     private val samples = ShortArray(960)
