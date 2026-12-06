@@ -284,6 +284,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     platform.releaseOutputBuffer(out,false)
                 }
             }
+        } catch (e: SecurityException) {
+            if (talking && token == generation) log("TX microphone permission denied: ${e.javaClass.simpleName}")
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally {
             runCatching { record?.stop() }
