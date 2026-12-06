@@ -47,7 +47,7 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
         }.start()
     }
     private fun install(update: AppUpdate, hash: String) {
-        if (!activity.packageManager.canRequestPackageInstalls()) {
+        if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
             activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:" + activity.packageName)))
             dialog("Tillat installasjon fra OktoDrive TS, og trykk Sjekk oppdatering igjen.")
             return

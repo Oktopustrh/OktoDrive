@@ -8,21 +8,27 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.Build
 
 internal class RadioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, "OktoDrive-radio", NotificationManager.IMPORTANCE_LOW)
-        )
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, "OktoDrive-radio", NotificationManager.IMPORTANCE_LOW)
+            )
+            Notification.Builder(this, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
+        }
         val openRadio = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        startForeground(NOTIFICATION_ID, Notification.Builder(this, CHANNEL)
+        startForeground(NOTIFICATION_ID, builder
             .setContentTitle("OktoDrive TS")
             .setContentText("Radiosesjon aktiv")
             .setSmallIcon(android.R.drawable.ic_media_play)
@@ -56,7 +62,9 @@ internal class RadioService : Service() {
         private const val NOTIFICATION_ID = 301
         var session: Session? = null
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, RadioService::class.java))
+            val intent = Intent(context, RadioService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
         }
         fun stop(context: Context) {
             session = null

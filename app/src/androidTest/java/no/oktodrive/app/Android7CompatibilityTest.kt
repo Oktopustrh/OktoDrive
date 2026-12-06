@@ -1,0 +1,50 @@
+package no.oktodrive.app
+
+import android.app.NotificationManager
+import android.content.Intent
+import android.test.InstrumentationTestCase
+import io.github.jaredmdobson.concentus.OpusDecoder
+
+/** Runs on API 24: covers APIs that compiled successfully with the old minSdk=26. */
+@Suppress("DEPRECATION")
+class Android7CompatibilityTest : InstrumentationTestCase() {
+    fun testStartupAndForegroundService() {
+        val context = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        try {
+            instrumentation.runOnMainSync { RadioService.start(context) }
+            instrumentation.waitForIdleSync()
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+            while (notifications.activeNotifications.none { it.id == 301 } && android.os.SystemClock.elapsedRealtime() < deadline) {
+                android.os.SystemClock.sleep(100)
+            }
+            assertTrue("Radio foreground notification missing", notifications.activeNotifications.any { it.id == 301 })
+            DiagnosticJournal.write(context, "ANDROID7 compatibility test " + java.time.Instant.now())
+        } finally {
+            instrumentation.runOnMainSync { RadioService.stop(context); activity.finish() }
+        }
+    }
+
+    fun testSoftwareOpusProducesDecodableSpeech() {
+        val encoder = SoftwareOpusEncoder()
+        val decoder = OpusDecoder(48000, 1)
+        val decoded = ShortArray(960)
+        var energy = 0L
+        repeat(20) { frame ->
+            val pcm = ByteArray(1920)
+            repeat(960) { i ->
+                val sample = (kotlin.math.sin(2 * Math.PI * 440 * (frame * 960 + i) / 48000) * 8000).toInt()
+                pcm[2 * i] = sample.toByte()
+                pcm[2 * i + 1] = (sample shr 8).toByte()
+            }
+            val packet = encoder.encode(pcm)
+            assertTrue(packet.size in 1..1275)
+            assertEquals(960, decoder.decode(packet, 0, packet.size, decoded, 0, 960, false))
+            energy += decoded.sumOf { it.toLong() * it }
+        }
+        assertTrue("Decoded audio is silent", energy > 1_000_000)
+    }
+}
