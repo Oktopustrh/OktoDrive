@@ -2,13 +2,18 @@ package no.oktodrive.app
 
 import android.app.NotificationManager
 import android.content.Intent
-import android.test.InstrumentationTestCase
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
 import io.github.jaredmdobson.concentus.OpusDecoder
 
 /** Runs on API 24: covers APIs that compiled successfully with the old minSdk=26. */
-@Suppress("DEPRECATION")
-class Android7CompatibilityTest : InstrumentationTestCase() {
-    fun testStartupAndForegroundService() {
+@RunWith(AndroidJUnit4::class)
+class Android7CompatibilityTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    @Test fun testStartupAndForegroundService() {
         val context = instrumentation.targetContext
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -28,7 +33,7 @@ class Android7CompatibilityTest : InstrumentationTestCase() {
         }
     }
 
-    fun testSoftwareOpusProducesDecodableSpeech() {
+    @Test fun testSoftwareOpusProducesDecodableSpeech() {
         val encoder = SoftwareOpusEncoder()
         val decoder = OpusDecoder(48000, 1)
         val decoded = ShortArray(960)
