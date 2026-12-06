@@ -45,6 +45,18 @@ internal object DiagnosticJournal {
             previous?.uncaughtException(thread, error) ?: android.os.Process.killProcess(android.os.Process.myPid())
         }
         val pending = File(app.noBackupFilesDir, "ts-crash.pending")
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val tick = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+        main.post(object : Runnable { override fun run() { tick.set(android.os.SystemClock.elapsedRealtime()); main.postDelayed(this, 1000L) } })
+        val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        val flagged = java.util.concurrent.atomic.AtomicBoolean(false)
+        watchdog.scheduleWithFixedDelay({
+            val delay = android.os.SystemClock.elapsedRealtime() - tick.get()
+            if (delay > 15000L && flagged.compareAndSet(false, true)) {
+                write(app, "UI_STALL delayMs=$delay")
+                requestUpload(app)
+            } else if (delay < 3000L && flagged.compareAndSet(true, false)) { write(app, "UI_STALL recovered"); requestUpload(app) }
+        }, 10, 10, TimeUnit.SECONDS)
         if (pending.exists()) {
             worker.execute {
                 runCatching {

@@ -63,7 +63,7 @@ internal object RemoteDiagnostics {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b.copyOfRange(0,12)))
         String(cipher.doFinal(b.copyOfRange(12,b.size)), Charsets.UTF_8)
     }.getOrDefault("")
-    private fun device(c: Context): String {
+    @Synchronized private fun device(c: Context): String {
         val p = prefs(c)
         return p.getString("device", null) ?: UUID.randomUUID().toString().also {
             p.edit().putString("device", it).commit()
@@ -74,6 +74,15 @@ internal object RemoteDiagnostics {
         started = true
         val c = context.applicationContext
         executor.scheduleWithFixedDelay({ runCatching { flush(c) } }, 0, 5, TimeUnit.MINUTES)
+        executor.scheduleWithFixedDelay({ runCatching { heartbeat(c) } }, 0, 60, TimeUnit.MINUTES)
+    }
+    private fun heartbeat(c: Context) {
+        if (!allowed(c)) return
+        val session = RadioService.session
+        val settings = c.getSharedPreferences("server_settings", Context.MODE_PRIVATE)
+        val client = session?.client
+        DiagnosticJournal.write(c, "HEARTBEAT device=${device(c)} manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} connected=${client?.connected() == true} channel=${session?.snapshot?.activeId} rxGain=${settings.getInt("rx_gain",100)} rxAgc=${settings.getBoolean("rx_agc",true)} txAgc=${settings.getBoolean("tx_agc",true)} pendingBytes=${active(c).length()+staged(c).length()}")
+        DiagnosticJournal.requestUpload(c)
     }
     fun request(context: Context) {
         val c = context.applicationContext
@@ -192,7 +201,7 @@ internal object RemoteDiagnostics {
         val p = prefs(a)
         if (allowed(a)) {
             AlertDialog.Builder(a).setTitle("Automatisk testlogg")
-                .setMessage(p.getString("status", "Logging er godkjent"))
+                .setMessage(p.getString("status", "Logging er godkjent") + "\nEnhet: " + device(a) + "\nVentende logg: " + (active(a).length() + staged(a).length()) + " byte\nStatusrapport hver time mens appen kjører.")
                 .setPositiveButton("Send nå") { _, _ -> request(a) }
                 .setNeutralButton("Slå av") { _, _ -> disable(a) }
                 .setNegativeButton("Lukk", null).show()

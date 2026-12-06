@@ -37,6 +37,8 @@ internal class RadioService : Service() {
         val current = session
         session = null
         current?.client?.close()
+        DiagnosticJournal.write(this, "RADIO_SERVICE destroy")
+        DiagnosticJournal.requestUpload(this)
         super.onDestroy()
     }
 
