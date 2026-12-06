@@ -19,6 +19,14 @@ class Android7CompatibilityTest {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
         try {
+            // TS3J uses Java 8 Base64 while generating and persisting identities.
+            val identity = com.github.manevolent.ts3j.identity.LocalIdentity.generateNew(8)
+            val file = java.io.File(context.cacheDir, "android7-test-identity.ini")
+            try {
+                identity.save(file)
+                val restored = file.inputStream().use { com.github.manevolent.ts3j.identity.LocalIdentity.read(it) }
+                assertEquals(identity.uid.toBase64(), restored.uid.toBase64())
+            } finally { file.delete() }
             instrumentation.runOnMainSync { RadioService.start(context) }
             instrumentation.waitForIdleSync()
             val notifications = context.getSystemService(NotificationManager::class.java)
