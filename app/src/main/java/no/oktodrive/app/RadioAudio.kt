@@ -207,7 +207,16 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         var encoder: MediaCodec? = null
         try {
             val f = format(1).apply { setInteger(MediaFormat.KEY_BIT_RATE, 24000) }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply { configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE); start() }
+            encoder = runCatching {
+                val candidate = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                try {
+                    candidate.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    candidate.start()
+                    candidate
+                } catch (e: Exception) { candidate.release(); throw e }
+            }.onFailure { log("TX platform Opus unavailable: ${it.javaClass.simpleName}; using software encoder") }.getOrNull()
+            val software = if (encoder == null) SoftwareOpusEncoder() else null
+            log("TX encoder=${if (software != null) "software" else "platform"}")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
@@ -252,23 +261,31 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val scale = minOf(if (txAgc && !nativeAgc) txLevelGain else 1f, 30000f / peak)
                 for (i in 0 until pcm.size step 2) samples.putShort(i, (samples.getShort(i) * scale).toInt().coerceIn(-30000,30000).toShort())
                 if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak gain=$scale nativeAgc=$nativeAgc")
-                val index = encoder.dequeueInputBuffer(10000)
+                if (software != null) {
+                    val bytes = software.encode(pcm)
+                    synchronized(this) { if (talking && token == generation) outgoing.offer(bytes) }
+                    continue
+                }
+                val platform = checkNotNull(encoder)
+                val index = platform.dequeueInputBuffer(10000)
                 if (index >= 0) {
-                    encoder.getInputBuffer(index)?.apply { clear(); put(pcm) }
-                    encoder.queueInputBuffer(index,0,pcm.size,pts,0); pts += 20000
+                    platform.getInputBuffer(index)?.apply { clear(); put(pcm) }
+                    platform.queueInputBuffer(index,0,pcm.size,pts,0); pts += 20000
                 }
                 while (talking && token == generation) {
-                    val out = encoder.dequeueOutputBuffer(info,0)
+                    val out = platform.dequeueOutputBuffer(info,0)
                     if (out < 0) break
-                    val buf = encoder.getOutputBuffer(out)
+                    val buf = platform.getOutputBuffer(out)
                     if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                         val bytes = ByteArray(info.size)
                         buf.position(info.offset); buf.get(bytes)
                         synchronized(this) { if (talking && token == generation) outgoing.offer(bytes) }
                     }
-                    encoder.releaseOutputBuffer(out,false)
+                    platform.releaseOutputBuffer(out,false)
                 }
             }
+        } catch (e: SecurityException) {
+            if (talking && token == generation) log("TX microphone permission denied: ${e.javaClass.simpleName}")
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally {
             runCatching { record?.stop() }

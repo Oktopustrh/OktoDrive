@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 26; targetSdk = 35; versionCode = 1037; versionName = "0.3.7" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1038; versionName = "0.3.8"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { buildConfig = true }
     val testPassword = System.getenv("OKTODRIVE_TS_TEST_PASSWORD").orEmpty()
     require(testPassword.isEmpty() || testPassword.matches(Regex("[0-9]{4,16}"))) { "Invalid test password format" }
@@ -25,8 +25,18 @@ android {
             }
         }
     }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    compileOptions {
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { implementation("com.github.manevolent:ts3j:1.0.3") }
+dependencies {
+    implementation("com.github.manevolent:ts3j:1.0.3")
+    implementation("io.github.jaredmdobson:concentus:1.0.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+}
