@@ -60,6 +60,8 @@ class MainActivity : Activity() {
     private var learnAction: String? = null
     private var learnDialog: AlertDialog? = null
     private var learnedDown: HardwareButton? = null
+    private var learnedEvent = false
+    private var learnSaved = false
     private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3")
     private fun radioLayout() = prefs.getString("screen_mode", "") == "radio"
 
@@ -153,14 +155,25 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val action = learnAction
         if (action != null) {
-            if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER)) return super.dispatchKeyEvent(event)
+            learnedEvent = true
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) learnedDown = HardwareButton(event.keyCode,event.scanCode)
             if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled && learnedDown?.matches(event.keyCode,event.scanCode) == true) {
                 val key = learnedDown!!
+                val conflict = hardwareStates.keys.firstOrNull { it != action && binding(it) == key }
+                if (conflict != null) {
+                    learnDialog?.setMessage("Knappen er allerede i bruk: " + hardwareLabels[hardwareStates.keys.toList().indexOf(conflict)] + ". Velg en annen knapp.")
+                    DiagnosticJournal.write(this, "HW conflict model=${android.os.Build.MODEL} action=$action existing=$conflict key=${key.keyCode} scan=${key.scanCode}")
+                    DiagnosticJournal.requestUpload(this)
+                    learnedDown = null
+                    return true
+                }
                 saveBinding(action,key)
-                ts?.logUi("Learned hardware action=$action key=${key.keyCode} scan=${key.scanCode}")
+                learnSaved = true
+                DiagnosticJournal.write(this, "HW learned manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} action=$action key=${key.keyCode} scan=${key.scanCode}")
+                DiagnosticJournal.requestUpload(this)
                 learnDialog?.dismiss()
-                Toast.makeText(this,"Knapp lagret: $action (${key.keyCode}/${key.scanCode})",Toast.LENGTH_SHORT).show()
+                Toast.makeText(this,"Knapp lagret: " + hardwareLabels[hardwareStates.keys.toList().indexOf(action)] + " (${key.keyCode}/${key.scanCode})",Toast.LENGTH_SHORT).show()
             }
             return true
         }
@@ -200,22 +213,69 @@ class MainActivity : Activity() {
                             edit.apply()
                             configureButtons()
                         }.show()
-                    else -> {
-                        learnAction = actions[i]
-                        learnedDown = null
-                        learnDialog = AlertDialog.Builder(this).setTitle(hardwareLabels[i])
-                            .setMessage("Trykk og slipp radioknappen. Ingen tale sendes under innlæring.")
-                            .setNegativeButton("Avbryt", null).create().apply {
-                                setOnKeyListener { _, _, event ->
-                                    if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) false
-                                    else this@MainActivity.dispatchKeyEvent(event)
-                                }
-                                setOnDismissListener { learnAction = null; learnedDown = null; learnDialog = null }
-                                show()
-                            }
-                    }
+                    else -> learnButton(actions[i])
                 }
             }.setNegativeButton("Lukk", null).show()
+    }
+
+    private fun learnButton(action: String) {
+        stopHardwarePtt()
+        val index = hardwareStates.keys.toList().indexOf(action)
+        if (index < 0) return
+        learnAction = action
+        learnedDown = null
+        learnedEvent = false
+        learnSaved = false
+        val dialog = AlertDialog.Builder(this).setTitle(hardwareLabels[index])
+            .setMessage("Trykk og slipp ønsket fysisk knapp. Ingen tale sendes under innlæring. Hvis ingenting skjer, mottar ikke appen knappesignalet.")
+            .setNegativeButton("Avbryt", null).create()
+        learnDialog = dialog
+        val timeout = Runnable {
+            if (dialog.isShowing && !learnSaved) {
+                dialog.setMessage(if (learnedEvent) "Knapp registrert, men ikke lagret. Prøv å trykke og slippe en annen knapp." else "Ingen knappesignaler mottatt. Prøv en annen knapp, eller sjekk radioens knappeinnstillinger.")
+                DiagnosticJournal.write(this, "HW learn timeout model=${android.os.Build.MODEL} action=$action event=$learnedEvent")
+                DiagnosticJournal.requestUpload(this)
+            }
+        }
+        dialog.setOnKeyListener { _, _, event ->
+            if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER)) false
+            else this@MainActivity.dispatchKeyEvent(event)
+        }
+        dialog.setOnDismissListener {
+            refreshHandler.removeCallbacks(timeout)
+            if (!learnSaved) {
+                DiagnosticJournal.write(this, "HW learn ended model=${android.os.Build.MODEL} action=$action event=$learnedEvent")
+                DiagnosticJournal.requestUpload(this)
+            }
+            learnAction = null; learnedDown = null; learnDialog = null
+        }
+        dialog.show()
+        refreshHandler.postDelayed(timeout, 10000L)
+    }
+
+    private fun favoriteLabel(slot: Int): String {
+        val name = latestSnapshot?.channels?.firstOrNull { it.id == prefs.getInt("favorite_$slot", -1) }?.name ?: "Ikke satt"
+        val key = binding("f$slot")?.let { " · knapp ${it.keyCode}/${it.scanCode}" } ?: " · ingen fysisk knapp"
+        return "P$slot – $name$key"
+    }
+    private fun saveFavoriteDialog() {
+        val snap = latestSnapshot ?: return
+        val active = snap.channels.firstOrNull { it.id == snap.activeId } ?: return
+        if (ts?.canBrowse(active) != true || previewId != null || tsBusy || mutedSpeaker || afkPending) {
+            Toast.makeText(this, "Vent til aktiv kanal er tilgjengelig", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Lagre ${active.name} som favoritt")
+            .setItems((1..3).map { favoriteLabel(it) }.toTypedArray()) { _, i ->
+                val slot = i + 1
+                prefs.edit().putInt("favorite_$slot", active.id).apply()
+                DiagnosticJournal.write(this, "FAVORITE saved slot=$slot channel=${active.id} model=${android.os.Build.MODEL}")
+                DiagnosticJournal.requestUpload(this)
+                AlertDialog.Builder(this).setTitle("Favoritt P$slot lagret")
+                    .setMessage("Vil du knytte en fysisk knapp til denne favoritten? På håndholdt radio kan du prøve en ledig talltast.")
+                    .setPositiveButton("Lær inn knapp") { _, _ -> learnButton("f$slot") }
+                    .setNegativeButton("Ikke nå", null).show()
+            }.setNegativeButton("Avbryt", null).show()
     }
 
     private fun captureRadioButtons() {
@@ -683,23 +743,17 @@ class MainActivity : Activity() {
         selectTsChannel(id)
     }
     private fun showFavorites() {
-        val snap = latestSnapshot ?: return
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-        for (slot in 1..3) {
-            panel.addView(Button(this).apply {
-                fun label(): String = "F$slot – " + (snap.channels.firstOrNull { it.id == prefs.getInt("favorite_$slot", -1) }?.name ?: "Ikke satt")
-                text = label()
-                isAllCaps = false
-                setOnClickListener { selectFavorite(slot) }
-                setOnLongClickListener {
-                    val active = latestSnapshot?.activeId
-                    if (active != null) { prefs.edit().putInt("favorite_$slot", active).apply(); text = label(); ts?.logUi("FAVORITE saved slot=$slot channel=$active") }
-                    true
-                }
-            })
-        }
-        panel.addView(text("Kort trykk: velg. Langt trykk: lagre aktiv kanal. Fysiske knapper programmeres under Radioknapper.", 15f, navy))
-        AlertDialog.Builder(this).setTitle("Favorittkanaler").setView(panel).setPositiveButton("Lukk", null).show()
+        if (latestSnapshot == null) return
+        val options = (1..3).map { favoriteLabel(it) } + listOf("Lagre aktiv kanal som favoritt", "Programmer fysisk favorittknapp")
+        AlertDialog.Builder(this).setTitle("Favorittkanaler").setItems(options.toTypedArray()) { _, i ->
+            when (i) {
+                0, 1, 2 -> selectFavorite(i + 1)
+                3 -> saveFavoriteDialog()
+                4 -> AlertDialog.Builder(this).setTitle("Velg favorittknapp")
+                    .setItems((1..3).map { favoriteLabel(it) }.toTypedArray()) { _, slot -> learnButton("f${slot+1}") }
+                    .setNegativeButton("Avbryt", null).show()
+            }
+        }.setNegativeButton("Lukk", null).show()
     }
     private fun showChannelUsers() {
         val client = ts ?: return
@@ -1113,7 +1167,8 @@ class MainActivity : Activity() {
         channelCard.addView(spacer(14).also { layoutDetails.add(it) })
         activeChannelText = text("Ingen kanal", 32f, navy, true).apply {
             gravity = Gravity.CENTER
-            setOnClickListener { if (radioLayout()) showChannelPicker() }
+            setOnClickListener { showChannelPicker() }
+            setOnLongClickListener { saveFavoriteDialog(); true }
         }
         channelCard.addView(activeChannelText)
         channelCard.addView(spacer(10))
@@ -1193,7 +1248,8 @@ class MainActivity : Activity() {
             titleBlock.visibility = if (compact) View.GONE else View.VISIBLE
             headerSpace.visibility = if (compact) View.VISIBLE else View.GONE
             channelCard.background = if (compact) null else rounded(Color.rgb(44, 44, 44), 18, border)
-            activeChannelText.isClickable = compact
+            activeChannelText.isClickable = true
+            activeChannelText.isLongClickable = true
             activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
