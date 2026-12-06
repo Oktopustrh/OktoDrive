@@ -19,12 +19,35 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val rx = AtomicLong()
     @Volatile private var speaker: Pair<Int, Long>? = null
     @Volatile var gain = 1f
+    @Volatile var autoMute = false
+    @Volatile var inWaitingRoom = false
+    private val locallyMuted = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val autoSuppressed = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val speechStarts = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val speechLast = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    fun isMuted(id: Int) = id in locallyMuted || id in autoSuppressed
+    fun setMuted(id: Int, value: Boolean) {
+        if (value) locallyMuted.add(id) else { locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+        if (value) incoming.removeIf { it.sender == id }
+        log("LOCAL_MUTE sender=$id enabled=$value")
+    }
+    fun removeUser(id: Int) { locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+    fun clearAutoMute() { autoSuppressed.clear(); speechStarts.clear(); speechLast.clear() }
+    private fun acceptSpeech(id: Int): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val previous = speechLast.put(id, now)
+        if (previous == null || now - previous > 2000L) speechStarts[id] = now
+        if (autoMute && inWaitingRoom && now - (speechStarts[id] ?: now) >= 180000L && autoSuppressed.add(id)) {
+            log("AUTO_MUTE sender=$id continuous_ms=180000")
+        }
+        return !isMuted(id)
+    }
     @Volatile var rxAgc = true
     @Volatile var txAgc = true
     private var rxLevelGain = 1f
     private var rxLevelFrames = 0
     fun voiceStatus(): Pair<Int, Long>? = speaker
-    fun clearSpeaker() { speaker = null; incoming.clear() }
+    fun clearSpeaker() { speaker = null; incoming.clear(); clearAutoMute() }
     fun isTransmitting() = talking
     private var pcmScratch = ByteArray(8192)
     private fun writePcm(track: AudioTrack, buf: java.nio.ByteBuffer, offset: Int, size: Int) {
@@ -81,6 +104,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 speaker = packet.clientId to android.os.SystemClock.elapsedRealtime()
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
+                if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
                 if (!incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType))) {
                     incoming.poll()
                     incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType))
@@ -118,6 +142,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         try {
             while (running) {
                 val frame = incoming.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                if (isMuted(frame.sender)) continue
                 if (frame.codec != CodecType.OPUS_VOICE && frame.codec != CodecType.OPUS_MUSIC) continue
                 val count = if (frame.codec == CodecType.OPUS_MUSIC) 2 else 1
                 if (sender != frame.sender || channels != count || codec == null) {
@@ -144,7 +169,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     try {
                         val buf = c.getOutputBuffer(out)
                         val outputTrack = track
-                        if (buf != null && outputTrack != null && info.size > 0 && !talking) {
+                        if (buf != null && outputTrack != null && info.size > 0 && !talking && !isMuted(sender)) {
                             writePcm(outputTrack, buf, info.offset, info.size)
                         }
                     } finally { c.releaseOutputBuffer(out,false) }

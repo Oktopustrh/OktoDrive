@@ -56,11 +56,11 @@ class MainActivity : Activity() {
     private val disabledText = Color.rgb(150, 164, 184)
 
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
-    private val hardwareStates = listOf("ptt","up","down","mute").associateWith { HardwareButtonState() }
+    private val hardwareStates = listOf("ptt","up","down","mute","f1","f2","f3").associateWith { HardwareButtonState() }
     private var learnAction: String? = null
     private var learnDialog: AlertDialog? = null
     private var learnedDown: HardwareButton? = null
-    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK")
+    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3")
     private fun radioLayout() = prefs.getString("screen_mode", "") == "radio"
 
     private fun chooseScreenMode(firstRun: Boolean, done: () -> Unit = {}) {
@@ -86,6 +86,7 @@ class MainActivity : Activity() {
     }
     private fun stopHardwarePtt() {
         hardwareStates.values.forEach { it.release() }
+        stopBrowseHold(true)
         ts?.releasePtt()
         if (::pttButton.isInitialized) {
             pttButton.text = "HOLD INNE FOR Å SNAKKE"
@@ -169,11 +170,13 @@ class MainActivity : Activity() {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && state.press(event.repeatCount)) {
                 ts?.logUi("Hardware down action=$name key=${event.keyCode} scan=${event.scanCode}")
                 if (name == "ptt") startRadioPtt()
+                if (name == "up" || name == "down") startBrowseHold(if (name == "up") -1 else 1)
             }
             if (event.action == android.view.KeyEvent.ACTION_UP && state.release()) {
                 ts?.logUi("Hardware up action=$name cancelled=${event.isCanceled}")
                 if (name == "ptt") stopHardwarePtt()
-                else if (!event.isCanceled) when (name) { "up" -> browseChannel(1); "down" -> browseChannel(-1); "mute" -> toggleRadioMute() }
+                else if (name == "up" || name == "down") stopBrowseHold(event.isCanceled)
+                else if (!event.isCanceled) when (name) { "mute" -> toggleRadioMute(); "f1" -> selectFavorite(1); "f2" -> selectFavorite(2); "f3" -> selectFavorite(3) }
             }
             return true
         }
@@ -250,6 +253,7 @@ class MainActivity : Activity() {
     private fun applyAudioSettings() {
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setAudioProcessing(prefs.getBoolean("rx_agc", true), prefs.getBoolean("tx_agc", true))
+        ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -279,7 +283,8 @@ class MainActivity : Activity() {
                 setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply(); applyAudioSettings() }
             })
         }
-        AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(panel).setPositiveButton("Lukk", null).show()
+        val scrolling = ScrollView(this).apply { addView(panel) }
+        AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
     private fun checkForUpdates() {
         UpdateInstaller(this, releaseApi).check()
@@ -296,6 +301,7 @@ class MainActivity : Activity() {
         if (client != null && RadioService.session?.client !== client) client.close()
         ts = null
         DiagnosticJournal.write(this, "APP destroy")
+        DiagnosticJournal.requestUpload(this)
         super.onDestroy()
     }
 
@@ -305,6 +311,7 @@ class MainActivity : Activity() {
         stopHardwarePtt()
         if (::pttButton.isInitialized) pttButton.text = "HOLD INNE FOR Å SNAKKE"
         DiagnosticJournal.write(this, "APP pause")
+        DiagnosticJournal.requestUpload(this)
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -469,6 +476,8 @@ class MainActivity : Activity() {
 
     private fun startTeamSpeak(host: String, port: Int, name: String, password: String, resumeChannel: Int? = null) {
         if (connecting) return
+        DiagnosticJournal.write(this, "LOGIN_REQUEST model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} rxGain=${receiveGain()} rxAgc=${prefs.getBoolean("rx_agc",true)} txAgc=${prefs.getBoolean("tx_agc",true)} reconnect=$reconnecting")
+        DiagnosticJournal.requestUpload(this)
         if (!reconnecting) {
             sessionProfile = TeamSpeakTestProfile(host, port, name)
             sessionPassword = password
@@ -490,6 +499,7 @@ class MainActivity : Activity() {
                 connectButton.isEnabled = true
                 connectionStatus.text = "● Åpne radioen for å koble til"
                 DiagnosticJournal.write(this, "APP radio service start failed: ${error.javaClass.simpleName}")
+                DiagnosticJournal.requestUpload(this)
                 return
             }
         }
@@ -599,29 +609,138 @@ class MainActivity : Activity() {
             refreshHandler.postDelayed(this, 250)
         }
     }
+    private var previewId: Int? = null
+    private var holdDirection = 0
+    private var previewDirection = 1
+    private val finishBrowse = Runnable { commitBrowse() }
+    private val repeatBrowse = object : Runnable {
+        override fun run() {
+            if (holdDirection == 0) return
+            browseChannel(holdDirection)
+            refreshHandler.postDelayed(this, 150)
+        }
+    }
+    private fun startBrowseHold(direction: Int) {
+        holdDirection = direction
+        browseChannel(direction)
+        refreshHandler.removeCallbacks(repeatBrowse)
+        refreshHandler.postDelayed(repeatBrowse, 350)
+    }
+    private fun stopBrowseHold(cancel: Boolean) {
+        holdDirection = 0
+        refreshHandler.removeCallbacks(repeatBrowse)
+        if (cancel) { refreshHandler.removeCallbacks(finishBrowse); previewId = null; restoreChannelLabel() }
+        else if (previewId != null) { refreshHandler.removeCallbacks(finishBrowse); refreshHandler.postDelayed(finishBrowse, 450) }
+    }
+    private fun restoreChannelLabel() {
+        if (!::activeChannelText.isInitialized) return
+        val snap = latestSnapshot ?: return
+        activeChannelText.text = snap.channels.firstOrNull { it.id == snap.activeId }?.name ?: "Ukjent kanal"
+    }
     private fun browseChannel(direction: Int) {
         val snap = latestSnapshot ?: return
-        if (snap.channels.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
-        val index = snap.channels.indexOfFirst { it.id == (requestedChannelId ?: snap.activeId) }
         val client = ts ?: return
-        if (tsBusy || mutedSpeaker || afkPending || client.isTransmitting() || !client.connected()) return
+        if (mutedSpeaker || afkPending || client.isTransmitting() || !client.connected()) return
+        val items = snap.channels.filter { client.canBrowse(it) }
+        if (items.isEmpty()) return
+        val index = items.indexOfFirst { it.id == (previewId ?: snap.activeId) }
+        val origin = if (index < 0) { if (direction > 0) -1 else 0 } else index
+        val next = items[(origin + direction + items.size) % items.size]
+        previewId = next.id
+        previewDirection = direction
+        activeChannelText.text = next.name
+        refreshHandler.removeCallbacks(finishBrowse)
+        if (holdDirection == 0) refreshHandler.postDelayed(finishBrowse, 450)
+    }
+    private fun commitBrowse() {
+        val target = previewId ?: return
+        val client = ts ?: return
+        val snap = latestSnapshot ?: return
+        if (mutedSpeaker || afkPending || client.isTransmitting() || !client.connected()) { previewId = null; restoreChannelLabel(); return }
+        if (tsBusy) { refreshHandler.postDelayed(finishBrowse, 150); return }
+        previewId = null
+        if (target == snap.activeId) { restoreChannelLabel(); return }
+        val index = snap.channels.indexOfFirst { it.id == target }
+        if (index < 0) { restoreChannelLabel(); return }
         val size = snap.channels.size
-        val start = if (index < 0) { if (direction > 0) -1 else 0 } else index
-        val ids = (1..size).map { snap.channels[(start + direction * it + size * 2) % size].id }
-        client.logUi("Browse direction=$direction active=${snap.activeId}")
+        val ids = (0 until size).map { snap.channels[(index + previewDirection * it + size) % size].id }
+        client.logUi("BROWSE commit target=$target direction=$previewDirection")
         tsBusy = true
-        client.browse(ids) { result ->
-            runOnUiThread {
-                if (isDestroyed || ts !== client) return@runOnUiThread
-                tsBusy = false
-                if (!client.connected()) { lostConnection(client); return@runOnUiThread }
-                result.onSuccess { renderTsSnapshot(it) }.onFailure { Toast.makeText(this, it.localizedMessage ?: "Kanalbytte mislyktes", Toast.LENGTH_SHORT).show() }
+        client.browse(ids) { result -> runOnUiThread {
+            if (isDestroyed || ts !== client) return@runOnUiThread
+            tsBusy = false
+            if (!client.connected()) { lostConnection(client); return@runOnUiThread }
+            result.onSuccess { renderTsSnapshot(it) }.onFailure { Toast.makeText(this, it.localizedMessage ?: "Kanalbytte mislyktes", Toast.LENGTH_SHORT).show() }
+            if (previewId == null) restoreChannelLabel()
+        } }
+    }
+    private fun selectFavorite(slot: Int) {
+        val snap = latestSnapshot ?: return
+        val id = prefs.getInt("favorite_$slot", -1)
+        val target = snap.channels.firstOrNull { it.id == id }
+        if (target == null) { Toast.makeText(this, "Favoritt $slot er ikke satt", Toast.LENGTH_SHORT).show(); return }
+        if (ts?.canBrowse(target) != true) { Toast.makeText(this, "Favorittkanalen er ikke tilgjengelig", Toast.LENGTH_SHORT).show(); return }
+        selectTsChannel(id)
+    }
+    private fun showFavorites() {
+        val snap = latestSnapshot ?: return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        for (slot in 1..3) {
+            panel.addView(Button(this).apply {
+                fun label(): String = "F$slot – " + (snap.channels.firstOrNull { it.id == prefs.getInt("favorite_$slot", -1) }?.name ?: "Ikke satt")
+                text = label()
+                isAllCaps = false
+                setOnClickListener { selectFavorite(slot) }
+                setOnLongClickListener {
+                    val active = latestSnapshot?.activeId
+                    if (active != null) { prefs.edit().putInt("favorite_$slot", active).apply(); text = label(); ts?.logUi("FAVORITE saved slot=$slot channel=$active") }
+                    true
+                }
+            })
+        }
+        panel.addView(text("Kort trykk: velg. Langt trykk: lagre aktiv kanal. Fysiske knapper programmeres under Radioknapper.", 15f, navy))
+        AlertDialog.Builder(this).setTitle("Favorittkanaler").setView(panel).setPositiveButton("Lukk", null).show()
+    }
+    private fun showChannelUsers() {
+        val client = ts ?: return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        panel.addView(android.widget.CheckBox(this).apply {
+            text = "Demp sammenhengende sending etter 3 min i venterommet"
+            isChecked = prefs.getBoolean("auto_waiting_mute", false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("auto_waiting_mute", checked).apply(); client.setAutoMute(checked) }
+        })
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(rows)
+        val dialog = AlertDialog.Builder(this).setTitle("Brukere i kanalen").setView(ScrollView(this).apply { addView(panel) }).setPositiveButton("Lukk", null).create()
+        var previous = emptyList<TeamSpeakConnection.LocalUser>()
+        val update = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing || ts !== client) return
+                val users = client.localUsers()
+                if (users != previous || rows.childCount == 0) {
+                    previous = users
+                    rows.removeAllViews()
+                    if (users.isEmpty()) rows.addView(text("Ingen andre brukere i kanalen", 15f, navy))
+                    users.forEach { user ->
+                        rows.addView(Button(this@MainActivity).apply {
+                            text = (if (user.muted) "Dempet: " else if (user.speaking) "Snakker: " else "") + user.name + (if (user.muted) " – slå på lyd" else " – demp")
+                            isAllCaps = false
+                            if (user.speaking && !user.muted) setTextColor(Color.rgb(30,130,65))
+                            setOnClickListener { client.muteUser(user.id, !user.muted); previous = emptyList() }
+                        })
+                    }
+                }
+                refreshHandler.postDelayed(this, 700)
             }
         }
+        dialog.setOnDismissListener { refreshHandler.removeCallbacks(update) }
+        dialog.show()
+        refreshHandler.post(update)
     }
     private fun selectTsChannel(id: Int) {
         val client = ts ?: return
-        if (tsBusy || client.isTransmitting() || !client.connected()) return
+        if (tsBusy || mutedSpeaker || afkPending || client.isTransmitting() || !client.connected()) return
+        stopBrowseHold(true)
         client.logUi("Direct channel selection id=$id")
         tsBusy = true
         client.switchChannel(id) { result ->
@@ -635,7 +754,7 @@ class MainActivity : Activity() {
         }
     }
     private fun showChannelPicker() {
-        val items = latestSnapshot?.channels.orEmpty().filterNot { it.decorative || it.locked }
+        val items = latestSnapshot?.channels.orEmpty().filter { ts?.canBrowse(it) == true }
         if (items.isEmpty()) { Toast.makeText(this, "Ingen kanaler mottatt", Toast.LENGTH_SHORT).show(); return }
         AlertDialog.Builder(this).setTitle("Velg kanal").setItems(items.map { it.name }.toTypedArray()) { _, i -> selectTsChannel(items[i].id) }.show()
     }
@@ -679,7 +798,7 @@ class MainActivity : Activity() {
         ) {
             prefs.edit().putInt("last_channel", active.id).apply()
         }
-        activeChannelText.text = active?.name ?: snapshot.activeId?.let { "Kanal $it" } ?: "Ukjent kanal"
+        if (previewId == null) activeChannelText.text = active?.name ?: snapshot.activeId?.let { "Kanal $it" } ?: "Ukjent kanal"
         snapshot.channels.forEach { channel ->
             channelList.addView(Button(this).apply {
                 text = if (channel.id == snapshot.activeId) "✓  ${channel.name}" else channel.name
@@ -701,10 +820,7 @@ class MainActivity : Activity() {
                 }
             })
         }
-        channelList.addView(text("Brukere i aktiv kanal", 17f, navy, true))
         if (snapshot.warning != null) channelList.addView(text(snapshot.warning, 14f, muted))
-        if (snapshot.users.isEmpty()) channelList.addView(text("Ingen brukere mottatt", 14f, muted))
-        else snapshot.users.forEach { channelList.addView(text(it, 15f)) }
     }
 
     private fun updateActiveChannelLabel() {
@@ -827,7 +943,8 @@ class MainActivity : Activity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         RemoteDiagnostics.start(this)
         DiagnosticJournal.installCrashHandler(this)
-        DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT}")
+        DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} build=${BuildConfig.VERSION_CODE}")
+        DiagnosticJournal.requestUpload(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
@@ -895,6 +1012,8 @@ class MainActivity : Activity() {
                 PopupMenu(this@MainActivity, anchor).apply {
                     menu.add("Oppsett / tilkobling")
                     menu.add("Velg kanal")
+                    menu.add("Favorittkanaler")
+                    menu.add("Brukere i kanalen")
                     menu.add("Tilkoblingslogg")
                     menu.add("Automatisk testlogg")
                     menu.add("Radioknapper")
@@ -909,6 +1028,8 @@ class MainActivity : Activity() {
                         when (item.title.toString()) {
                             "Oppsett / tilkobling" -> toggleSetup()
                             "Velg kanal" -> showChannelPicker()
+                            "Favorittkanaler" -> showFavorites()
+                            "Brukere i kanalen" -> showChannelUsers()
                             "Tilkoblingslogg" -> showDiagnostics()
                             "Automatisk testlogg" -> RemoteDiagnostics.configure(this@MainActivity)
                             "Radioknapper" -> configureButtons()
@@ -916,7 +1037,7 @@ class MainActivity : Activity() {
                             "Lydinnstillinger" -> showReceiveVolume()
                             "Logg av" -> logout()
                             "Sjekk oppdatering" -> checkForUpdates()
-                            else -> Toast.makeText(this@MainActivity, "TeamSpeak " + BuildConfig.VERSION_NAME, Toast.LENGTH_SHORT).show()
+                            else -> AlertDialog.Builder(this@MainActivity).setTitle("OktoDrive TS").setMessage("Versjon ${BuildConfig.VERSION_NAME} · bygg ${BuildConfig.VERSION_CODE}\n${Build.MANUFACTURER} ${Build.MODEL}").setPositiveButton("Lukk", null).show()
                         }
                         true
                     }
@@ -1102,6 +1223,7 @@ class MainActivity : Activity() {
             connectionStatus.setTextColor(Color.rgb(73, 210, 115))
             logoutButton.isEnabled = true
             connectButton.text = "KOBLE FRA"
+            applyAudioSettings()
             refreshMuteUi()
             retained.snapshot?.let(::renderTsSnapshot)
             refreshHandler.post(speakerTick)
