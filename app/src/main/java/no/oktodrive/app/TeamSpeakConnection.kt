@@ -29,6 +29,11 @@ internal class TeamSpeakConnection(private val context: Context) {
     fun pressPtt(): Boolean = audio?.press() == true
     fun releasePtt() { audio?.release() }
     private var listDenied = true
+    private val directory = ClientDirectory()
+    @Volatile private var fullRoster = false
+    private var rosterAt = 0L
+    private var rosterRetryAt = 0L
+    private val resolvingNames = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     @Volatile private var closing = false
     fun connected(): Boolean = !closing && socket?.state?.toString() == "CONNECTED"
     fun logUi(message: String) { note("UI $message") }
@@ -56,7 +61,7 @@ internal class TeamSpeakConnection(private val context: Context) {
             Thread.sleep(wait)
         }
         requireConnected()
-        nextMoveAt = now() + 900L
+        nextMoveAt = now() + 350L
         val result = command("clientmove id=$id name=${eventChannels[id]?.name}") { client.joinChannel(id, "") }
         val err = result.exceptionOrNull()
         if (err != null) {
@@ -103,7 +108,25 @@ internal class TeamSpeakConnection(private val context: Context) {
     private val eventUsers = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val eventLocations = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     @Volatile private var ownChannel: Int? = null
-    fun speakerName(id: Int): String = eventUsers[id] ?: "Klient $id"
+    fun speakerIdentity(id: Int) = "$sessionId:${directory.generation(id)}"
+    fun speakerName(id: Int): String {
+        directory.name(id)?.let { return it }
+        if (connected() && (resolvingNames[id] ?: 0L) < now()) {
+            resolvingNames[id] = now() + 30000L
+            runCatching { worker.execute { if (!closing) command("clientinfo id=$id") { requireConnected().getClientInfo(id) }.getOrNull()?.let { saveClient(id, it.map) } } }
+        }
+        return "Klient $id"
+    }
+    private fun saveClient(id: Int, fields: Map<String, String>, joining: Boolean = false) {
+        val uid = fields["client_unique_identifier"]?.takeIf { it.isNotBlank() }
+        val name = fields["client_nickname"]?.takeIf { it.isNotBlank() }
+        val type = fields["client_type"]?.toIntOrNull()
+        val bot = fields["client_is_bot"]?.let { it == "1" }
+            ?: name?.let { it.contains("sinusbot", true) || it.equals("musicbot", true) }
+        directory.update(id, name, uid, (fields["ctid"] ?: fields["cid"])?.toIntOrNull(), type, bot, joining)
+        directory.name(id)?.let { eventUsers[id] = it } ?: eventUsers.remove(id)
+        uid?.let { eventUids[id] = it; restoreUserMute(id) }
+    }
     fun voiceStatus(): Pair<Int, Long>? = audio?.voiceStatus()
     private val eventUids = java.util.concurrent.ConcurrentHashMap<Int, String>()
     data class LocalUser(val id: Int, val name: String, val muted: Boolean, val speaking: Boolean)
@@ -133,7 +156,11 @@ internal class TeamSpeakConnection(private val context: Context) {
         val waiting = ownChannel?.let { eventChannels[it]?.name?.trim()?.equals("Venterommet", true) } == true
         audio?.let { if (it.inWaitingRoom != waiting) it.clearAutoMute(); it.inWaitingRoom = waiting }
     }
-    fun serverUserCount() = eventLocations.size
+    fun serverUserCount(): Int? = if (fullRoster && connected()) directory.count() else null
+    fun channelUserCount(): Int? = if (connected() && ownChannel != null) directory.count(ownChannel) else null
+    fun setAudioOptions(txGain: Float, noise: Boolean, echo: Boolean, bitrate: Int) {
+        audio?.let { it.txGain = txGain; it.noiseReduction = noise; it.echoCancellation = echo; it.bitrate = bitrate.coerceIn(12000, 48000) }
+    }
     fun setVolume(value: Float) { audio?.gain = value }
     fun setAudioProcessing(rx: Boolean, tx: Boolean) { audio?.rxAgc = rx; audio?.txAgc = tx }
     fun isTransmitting(): Boolean = audio?.isTransmitting() == true
@@ -192,7 +219,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         override fun onLinkPropertiesChanged(network: android.net.Network, links: android.net.LinkProperties) { noteNetworkChange() }
     }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
-    private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
+    @Volatile private var cached = Snapshot(emptyList(), null, emptyList(), "Henter kanaldata")
     private fun <T> command(name: String, block: () -> T): Result<T> {
         val thread = Thread.currentThread()
         val begin = android.os.SystemClock.elapsedRealtime()
@@ -217,12 +244,25 @@ internal class TeamSpeakConnection(private val context: Context) {
     }
 
     private fun snapshot(client: LocalTeamspeakClientSocket): Snapshot {
-        if (listDenied) return eventSnapshot()
+        if (listDenied) {
+            if (now() >= rosterRetryAt && now() - rosterAt >= 30000L) {
+                rosterAt = now()
+                val roster = command("clientlist roster") { client.listClients().toList() }
+                if (roster.isSuccess) {
+                    val users = roster.getOrThrow()
+                    val ids = users.map { it.id }.toSet()
+                    eventLocations.keys.filter { it !in ids }.forEach { eventLocations.remove(it); directory.leave(it) }
+                    users.forEach { saveClient(it.id, it.map); eventLocations[it.id] = it.channelId }
+                    fullRoster = true
+                } else { fullRoster = false; rosterRetryAt = now() + 120000L }
+            }
+            return eventSnapshot()
+        }
         note("Snapshot start, state=${client.state}")
         val channels = command("channellist") { client.listChannels().map { Channel(it.id, it.name) } }
         val users = command("clientlist") { client.listClients().toList() }
         channels.getOrNull()?.forEach { eventChannels[it.id] = it }
-        users.getOrNull()?.forEach { eventUsers[it.id] = it.nickname; eventLocations[it.id] = it.channelId }
+        users.getOrNull()?.forEach { saveClient(it.id, it.map); eventLocations[it.id] = it.channelId }
         val active = users.getOrNull()?.firstOrNull { it.id == client.clientId }?.channelId
         val warning = listOfNotNull(
             if (channels.isFailure) "Kanalliste utilgjengelig" else null,
@@ -256,6 +296,10 @@ internal class TeamSpeakConnection(private val context: Context) {
                 result: (Result<Snapshot>) -> Unit) {
         sensitivePassword = password
         note("LOGIN_ATTEMPT")
+        val approvedHosts = setOf("ts.veiensvenner.no", "veiensvenner.no")
+        if (profile.host.lowercase().trimEnd('.') !in approvedHosts) {
+            note("EXTERNAL_SERVER host=${profile.host.take(253)} port=${profile.port} app=${BuildConfig.VERSION_NAME}")
+        }
         DiagnosticJournal.requestUpload(context)
         worker.execute {
             val outcome = runCatching {
@@ -293,28 +337,30 @@ internal class TeamSpeakConnection(private val context: Context) {
                         e.map["cid"]?.toIntOrNull()?.let { eventChannels.remove(it) }
                     }
                     override fun onClientJoin(e: com.github.manevolent.ts3j.event.ClientJoinEvent) {
-                        eventUsers[e.clientId] = e.clientNickname
+                        saveClient(e.clientId, e.map, true)
                         e.map["client_unique_identifier"]?.takeIf { it.isNotBlank() }?.let { eventUids[e.clientId] = it; restoreUserMute(e.clientId) }
                         eventLocations[e.clientId] = e.clientTargetId
                         if (e.clientId == client.clientId) ownChannel = e.clientTargetId
                         note("EVENT client join id=${e.clientId} channel=${e.clientTargetId}")
                     }
                     override fun onDisconnected(e: com.github.manevolent.ts3j.event.DisconnectedEvent) {
-                        note("EVENT disconnected reason=${e.map["reasonid"]} message=${e.map["reasonmsg"]}")
-                        audio?.release()
+                        note("EVENT disconnected intentional=$closing reason=${e.map["reasonid"]} message=${e.map["reasonmsg"]}")
+                        audio?.close()
+                        fullRoster = false
                         DiagnosticJournal.requestUpload(context)
                     }
                     override fun onClientMoved(e: com.github.manevolent.ts3j.event.ClientMovedEvent) {
                         note("EVENT move client=${e.clientId} target=${e.targetChannelId}")
                         eventLocations[e.clientId] = e.targetChannelId
+                        directory.update(e.clientId, channel = e.targetChannelId)
                         if (e.clientId == client.clientId) { ownChannel = e.targetChannelId; audio?.clearSpeaker() }
                     }
                     override fun onClientLeave(e: com.github.manevolent.ts3j.event.ClientLeaveEvent) {
                         eventLocations.remove(e.clientId)
-                        eventUsers.remove(e.clientId); eventUids.remove(e.clientId); audio?.removeUser(e.clientId)
+                        directory.leave(e.clientId); eventUids.remove(e.clientId); audio?.removeUser(e.clientId)
                     }
                     override fun onClientChanged(e: com.github.manevolent.ts3j.event.ClientUpdatedEvent) {
-                        e.map["client_nickname"]?.let { eventUsers[e.clientId] = it }
+                        saveClient(e.clientId, e.map)
                         e.map["client_unique_identifier"]?.takeIf { it.isNotBlank() }?.let { eventUids[e.clientId] = it; restoreUserMute(e.clientId) }
                     }
                 })
@@ -368,7 +414,9 @@ internal class TeamSpeakConnection(private val context: Context) {
                     }
                     note("Handshake completed, state=${client.state}; returning connection before channel queries")
                     socket = client
+                    command("channelsubscribeall") { client.subscribeAll() }
                     runCatching { RadioAudio(::note).also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
+                    RemoteDiagnostics.connected(context)
                     eventSnapshot()
                 } catch (e: Exception) {
                     note("Connection failed: ${e.javaClass.simpleName}")
@@ -399,7 +447,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         audio?.release()
         worker.execute {
             try {
-                note("Disconnect requested")
+                note("DISCONNECT intentional=true requested")
                 audio?.close()
                 audio = null
                 command("disconnect") { socket?.disconnect() }

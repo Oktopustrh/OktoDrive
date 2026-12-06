@@ -80,7 +80,7 @@ jobs:
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell pm grant no.oktodrive.ts android.permission.RECORD_AUDIO
             adb shell am instrument -w no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/android7-test-results.txt"
-            grep -q 'OK (2 tests)' "$RUNNER_TEMP/android7-test-results.txt"
+            grep -q 'OK (3 tests)' "$RUNNER_TEMP/android7-test-results.txt"
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v7

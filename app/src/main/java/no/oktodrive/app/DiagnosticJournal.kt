@@ -10,10 +10,11 @@ import java.util.concurrent.TimeUnit
 internal object DiagnosticJournal {
     private val worker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue<Runnable>(4096), ThreadPoolExecutor.DiscardOldestPolicy())
+    private val processSession = java.util.UUID.randomUUID().toString()
     private const val LIMIT = 2_000_000L
     fun write(context: Context, message: String) {
         val app = context.applicationContext
-        val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
+        val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
         worker.execute {
             runCatching {
                 val file = File(app.noBackupFilesDir, "ts-diagnostics.log")

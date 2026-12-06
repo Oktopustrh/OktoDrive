@@ -26,7 +26,8 @@ internal object RemoteDiagnostics {
     private val lock = Any()
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private var started = false
-    private const val LIMIT = 96000L
+    private const val LIMIT = 2_000_000L
+    private const val BATCH_LIMIT = 96000
     private fun prefs(c: Context) = c.getSharedPreferences("remote_diagnostics", Context.MODE_PRIVATE)
     private fun active(c: Context) = File(c.noBackupFilesDir, "remote-active.log")
     private fun staged(c: Context) = File(c.noBackupFilesDir, "remote-staged.log")
@@ -73,8 +74,31 @@ internal object RemoteDiagnostics {
         if (started) return
         started = true
         val c = context.applicationContext
-        executor.scheduleWithFixedDelay({ runCatching { flush(c) } }, 0, 5, TimeUnit.MINUTES)
+        executor.scheduleWithFixedDelay({
+            prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + 300000L).apply()
+            runCatching { flush(c) }
+        }, 0, 5, TimeUnit.MINUTES)
         executor.scheduleWithFixedDelay({ runCatching { heartbeat(c) } }, 0, 60, TimeUnit.MINUTES)
+    }
+    fun connected(c: Context) {
+        val app = c.applicationContext
+        val session = RadioService.session?.client
+        executor.schedule({
+            if (session != null && RadioService.session?.client === session && session.connected()) {
+                DiagnosticJournal.write(app, "DIAGNOSTIC 30-minute checkpoint")
+                DiagnosticJournal.requestUpload(app)
+            }
+        }, 30, TimeUnit.MINUTES)
+    }
+    fun status(c: Context): String {
+        val p = prefs(c)
+        fun time(key: String) = p.getLong(key, 0L).takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: "Ukjent"
+        return "Loggmottak: " + (if (!allowed(c)) "Slått av" else if (p.getBoolean("approved", false)) "Godkjent av mottaker" else "Ikke bekreftet") +
+            "\n" + p.getString("status", "Ingen bekreftet opplasting") +
+            "\nSiste bekreftede mottak: " + time("last_ack") + "\nNeste automatiske forsøk: " + time("next_upload") +
+            "\nVentende data: " + (active(c).length() + staged(c).length()) + " byte" +
+            "\nKøoverløp: " + p.getInt("dropped", 0) + " linjer" +
+            "\nEn radio er først verifisert når loggfilen også er kontrollert i Google Drive."
     }
     private fun heartbeat(c: Context) {
         if (!allowed(c)) return
@@ -155,6 +179,7 @@ internal object RemoteDiagnostics {
                     .put("token", credential).put("label", label)
                 val response = JSONObject(post(endpoint, request.toString()))
                 require(response.optBoolean("ok"))
+                p.edit().putBoolean("approved", response.optBoolean("approved")).apply()
                 if (!response.optBoolean("approved")) {
                     p.edit().putString("status", "Venter på godkjenning av radioen").apply()
                     return
@@ -174,7 +199,15 @@ internal object RemoteDiagnostics {
                     f.appendText("REMOTE QUEUE overflow dropped=" + dropped + "\n")
                     p.edit().remove("dropped").commit()
                 }
-                if (!f.exists() || f.length() == 0L || !f.renameTo(out)) return
+                if (!f.exists() || f.length() == 0L) return
+                val all = f.readText()
+                var end = minOf(BATCH_LIMIT, all.length)
+                if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= 0 }?.plus(1) ?: end
+                // Stage before truncating active: retries use the same content hash.
+                out.writeText(all.substring(0, end))
+                val remaining = File(c.noBackupFilesDir, "remote-active.tmp")
+                remaining.writeText(all.substring(end))
+                check(remaining.renameTo(f)) { "Cannot rotate diagnostic queue" }
             }
             out.readText()
         }
@@ -187,9 +220,13 @@ internal object RemoteDiagnostics {
             val ack = JSONObject(post(endpoint, body.toString()))
             require(ack.optBoolean("ok") && ack.optString("batch") == id)
             synchronized(lock) { staged(c).delete() }
-            p.edit().putString("status", "Sist mottatt: " + java.time.Instant.now()).apply()
+            p.edit().putBoolean("approved", true).putLong("last_ack", System.currentTimeMillis())
+                .putString("status", "Mottakerserver har bekreftet loggpakken").apply()
+            DiagnosticJournal.write(c, "UPLOAD_ACK batch=$id bytes=${batch.length}")
+            if (active(c).length() > BATCH_LIMIT) executor.execute { runCatching { flush(c) } }
         } catch (e: Exception) {
             p.edit().putString("status", "Ikke levert – lagret for nytt forsøk (" + e.javaClass.simpleName + ")").apply()
+            DiagnosticJournal.write(c, "UPLOAD_FAILED type=${e.javaClass.simpleName} pending=${active(c).length()+staged(c).length()}")
         }
     }
     fun offerConsent(a: Activity) {
@@ -200,9 +237,9 @@ internal object RemoteDiagnostics {
     fun configure(a: Activity) {
         val p = prefs(a)
         if (allowed(a)) {
-            AlertDialog.Builder(a).setTitle("Automatisk testlogg")
-                .setMessage(p.getString("status", "Logging er godkjent") + "\nEnhet: " + device(a) + "\nVentende logg: " + (active(a).length() + staged(a).length()) + " byte\nStatusrapport hver time mens appen kjører.")
-                .setPositiveButton("Send nå") { _, _ -> request(a) }
+            AlertDialog.Builder(a).setTitle("Logg og diagnostikk")
+                .setMessage(status(a) + "\nEnhet: " + device(a))
+                .setPositiveButton("Send testlogg nå") { _, _ -> DiagnosticJournal.write(a, "TEST_LOG device=${device(a)} build=${BuildConfig.VERSION_CODE}"); DiagnosticJournal.requestUpload(a) }
                 .setNeutralButton("Slå av") { _, _ -> disable(a) }
                 .setNegativeButton("Lukk", null).show()
             return
@@ -231,7 +268,7 @@ internal object RemoteDiagnostics {
         synchronized(lock) {
             prefs(c).edit().putBoolean("consent", false)
                 .remove("url").remove("token").remove("device").remove("device_enrollment")
-                .remove("status").remove("dropped").commit()
+                .remove("status").remove("dropped").remove("approved").remove("last_ack").commit()
             active(c).delete()
             staged(c).delete()
         }

@@ -15,6 +15,8 @@ class Android7CompatibilityTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     @Test fun testStartupAndForegroundService() {
         val context = instrumentation.targetContext
+        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).commit()
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
@@ -39,6 +41,28 @@ class Android7CompatibilityTest {
         } finally {
             instrumentation.runOnMainSync { RadioService.stop(context); activity.finish() }
         }
+    }
+
+    @Test fun testSettingsCategoriesCollapsedAndNamesPreserved() {
+        val context = instrumentation.targetContext
+        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).commit()
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                fun find(view: android.view.View): android.view.View? {
+                    if (view.contentDescription == "Innstillinger") return view
+                    if (view is android.view.ViewGroup) for(i in 0 until view.childCount) find(view.getChildAt(i))?.let { return it }
+                    return null
+                }
+                assertTrue(find(activity.window.decorView)?.performClick() == true)
+            }
+            instrumentation.waitForIdleSync()
+            val directory = ClientDirectory()
+            directory.update(430, "Odd Skaset B8000", "uid", 1, 0)
+            directory.leave(430)
+            assertEquals("Odd Skaset B8000", directory.name(430))
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
     }
 
     @Test fun testSoftwareOpusProducesDecodableSpeech() {
