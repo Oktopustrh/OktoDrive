@@ -56,13 +56,13 @@ class MainActivity : Activity() {
     private val disabledText = Color.rgb(150, 164, 184)
 
     private val releaseApi = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
-    private val hardwareStates = listOf("ptt","up","down","mute","f1","f2","f3","left","right").associateWith { HardwareButtonState() }
+    private val hardwareStates = listOf("ptt","up","down","mute","f1","f2","f3","left","right","camera").associateWith { HardwareButtonState() }
     private var learnAction: String? = null
     private var learnDialog: AlertDialog? = null
     private var learnedDown: HardwareButton? = null
     private var learnedEvent = false
     private var learnSaved = false
-    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3", "Venstre", "Høyre")
+    private val hardwareLabels = listOf("PTT – snakk", "Kanal opp", "Kanal ned", "Mute / AFK", "Favoritt 1", "Favoritt 2", "Favoritt 3", "Venstre", "Høyre", "Kamera / AFK")
     private fun radioLayout() = prefs.getString("screen_mode", "") == "radio"
 
     private fun chooseScreenMode(firstRun: Boolean, done: () -> Unit = {}) {
@@ -1083,7 +1083,7 @@ class MainActivity : Activity() {
         if (!prefs.contains("device_profile") && prefs.contains("screen_mode"))
             prefs.edit().putString("device_profile", if (radioLayout()) "fixed" else "mobile").apply()
         val defaults = when {
-            b8000 -> mapOf("up" to HardwareButton(19,103), "down" to HardwareButton(20,108), "left" to HardwareButton(21,105), "right" to HardwareButton(22,106), "mute" to HardwareButton(27,102))
+            b8000 -> mapOf("up" to HardwareButton(19,103), "down" to HardwareButton(20,108), "left" to HardwareButton(21,105), "right" to HardwareButton(22,106), "camera" to HardwareButton(27,102))
             tm7 -> mapOf("up" to HardwareButton(19,105), "down" to HardwareButton(20,106), "f1" to HardwareButton(131,59), "f2" to HardwareButton(132,60), "f3" to HardwareButton(133,61), "mute" to HardwareButton(134,62))
             else -> emptyMap()
         }
@@ -1126,7 +1126,7 @@ class MainActivity : Activity() {
         when {
             action == "none" -> Unit
             action?.startsWith("channel:") == true -> action.removePrefix("channel:").toIntOrNull()?.let(::selectTsChannel)
-            action == "afk" || action == null && name == "mute" && !long -> toggleRadioMute()
+            action == "afk" || action == null && name in listOf("mute", "camera") && !long -> toggleRadioMute()
             action == "mute" -> {
                 stopHardwarePtt(); mutedSpeaker = !mutedSpeaker; applyAudioSettings(); refreshMuteUi()
                 ts?.logUi("Mute enabled=$mutedSpeaker")
