@@ -6,11 +6,11 @@
     <!-- OEM Android 7 images may have an incomplete CA store. Supplement only
          GitHub update hosts with verified public CA roots; keep TLS and host checks. -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain>api.github.com</domain>
-        <domain>github.com</domain>
-        <domain>release-assets.githubusercontent.com</domain>
-        <domain>objects.githubusercontent.com</domain>
-        <domain>github-releases.githubusercontent.com</domain>
+        <domain includeSubdomains="false">api.github.com</domain>
+        <domain includeSubdomains="false">github.com</domain>
+        <domain includeSubdomains="false">release-assets.githubusercontent.com</domain>
+        <domain includeSubdomains="false">objects.githubusercontent.com</domain>
+        <domain includeSubdomains="false">github-releases.githubusercontent.com</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/github_update_roots" />
