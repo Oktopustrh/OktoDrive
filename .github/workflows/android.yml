@@ -106,7 +106,7 @@ jobs:
             app/build/reports/lint-results-release.html
             ${{ runner.temp }}/android7-test-results.txt
       - name: Publish TS update
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test/ts-0.3.14-radio-layout' && env.OKTODRIVE_KEYSTORE_PATH != ''
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/ts-tx-exit' && env.OKTODRIVE_KEYSTORE_PATH != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
