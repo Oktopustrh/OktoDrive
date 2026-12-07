@@ -432,6 +432,14 @@ class MainActivity : Activity() {
     private fun archive(client: TeamSpeakConnection) {
         previousLogs = (previousLogs + "\n--- SESSION ---\n" + client.diagnostics()).takeLast(400000)
     }
+    private fun exitApp() {
+        DiagnosticJournal.write(this, "APP explicit exit; reconnect disabled")
+        stopHardwarePtt()
+        logout()
+        RemoteDiagnostics.stop()
+        audioRoute?.close()
+        finishAndRemoveTask()
+    }
     private fun logout() {
         DiagnosticJournal.write(this, "APP manual logout")
         prefs.edit().putBoolean("resume_session", false).apply()
@@ -1201,7 +1209,8 @@ class MainActivity : Activity() {
             body.addView(android.widget.CheckBox(this).apply { text = title; isChecked = prefs.getBoolean(key, default); setOnCheckedChangeListener { _, enabled -> prefs.edit().putBoolean(key, enabled).apply(); changed() } })
         }
         val dialog = AlertDialog.Builder(this).setTitle("Innstillinger · ${BuildConfig.VERSION_NAME}")
-            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Lukk", null).create()
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Lukk", null)
+            .setNeutralButton("Avslutt appen") { _, _ -> exitApp() }.create()
         category("Tilkobling") { body ->
             item(body,"Server / port") {
                 val edit = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
