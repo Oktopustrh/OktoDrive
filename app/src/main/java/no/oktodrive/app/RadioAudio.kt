@@ -156,12 +156,15 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         runCatching { recording?.stop() }
         log("PTT released; TX total=${tx.get()}")
     }
-    private fun enableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
+    private fun disableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
         val effect = runCatching(create).getOrNull()
         val enabled = effect?.let {
-            runCatching { it.enabled || it.setEnabled(true) == AudioEffect.SUCCESS && it.enabled }.getOrDefault(false)
-        } ?: false
-        log("TX microphone effect $name enabled=$enabled")
+            runCatching {
+                it.setEnabled(false)
+                it.enabled
+            }.getOrNull()
+        }
+        log("TX microphone effect $name requested=off actual=${enabled ?: "unknown"}")
         return effect
     }
 
@@ -175,23 +178,23 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             val software = SoftwareOpusEncoder(bitrate)
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
-            record = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
+            record = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
             if (!talking || token != generation || !running) return
             val sessionId = record.audioSessionId
-            echoCanceler = if (!echoCancellation) null else enableMicEffect("echo cancellation") {
+            echoCanceler = disableMicEffect("echo cancellation") {
                 if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sessionId) else null
             }
-            noiseSuppressor = if (!noiseReduction) null else enableMicEffect("noise suppression") {
+            noiseSuppressor = disableMicEffect("noise suppression") {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sessionId) else null
             }
             if (!talking || token != generation || !running) return
-            if (txAgc) agc = enableMicEffect("automatic gain control") {
+            agc = disableMicEffect("automatic gain control") {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
-            record.startRecording(); log("Microphone started route=${record.routedDevice?.type} bitrate=$bitrate txGain=$txGain agc=$txAgc noise=$noiseReduction echo=$echoCancellation")
+            record.startRecording()
+            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$bitrate gain=1.0")
             var levelFrames = 0
-            var txLevelGain = 1f
             val pcm = ByteArray(1920)
             while (running && talking && token == generation) {
                 var filled = 0
@@ -210,12 +213,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     squares += sample.toDouble() * sample
                 }
                 val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
-                val nativeAgc = runCatching { agc?.enabled == true }.getOrDefault(false)
-                val target = if (txAgc && !nativeAgc && rms > 450) (3800.0 / rms).toFloat().coerceIn(0.5f, 2f) else 1f
-                txLevelGain += (target - txLevelGain) * if (target < txLevelGain) 0.25f else 0.025f
-                val scale = minOf(txGain * if (txAgc && !nativeAgc) txLevelGain else 1f, 30000f / peak)
-                for (i in 0 until pcm.size step 2) samples.putShort(i, (samples.getShort(i) * scale).toInt().coerceIn(-30000,30000).toShort())
-                if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak gain=$scale nativeAgc=$nativeAgc")
+                if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak route=${record.routedDevice?.type}")
                 val bytes = software.encode(pcm)
                 synchronized(this) {
                     if (talking && token == generation && !outgoing.offer(bytes))
