@@ -96,7 +96,7 @@ jobs:
             adb logcat -d -s OktoDriveTlsTest:I '*:S'
             grep -q 'OK (4 tests)' "$RUNNER_TEMP/android7-test-results.txt"
       - name: Upload signed APK and test results
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: oktodrive-ts-0.3.11-signed
