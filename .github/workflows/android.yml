@@ -6,6 +6,18 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  tls-chains:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect public GitHub download certificate chains
+        shell: python
+        run: |
+          import subprocess
+          for host in ['api.github.com', 'github.com', 'release-assets.githubusercontent.com']:
+              print('TLS HOST', host, flush=True)
+              chain = subprocess.run(['openssl', 's_client', '-connect', host+':443', '-servername', host, '-showcerts'], input=b'', capture_output=True, timeout=20, check=True).stdout
+              pkcs = subprocess.run(['openssl', 'crl2pkcs7', '-nocrl', '-certfile', '/dev/stdin'], input=chain, capture_output=True, check=True).stdout
+              subprocess.run(['openssl', 'pkcs7', '-print_certs', '-noout'], input=pkcs, check=True)
   build:
     runs-on: ubuntu-latest
     permissions:
