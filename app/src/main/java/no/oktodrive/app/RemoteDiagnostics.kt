@@ -26,6 +26,7 @@ internal object RemoteDiagnostics {
     private val lock = Any()
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private var started = false
+    private val periodic = mutableListOf<java.util.concurrent.ScheduledFuture<*>>()
     private const val LIMIT = 2_000_000L
     private const val BATCH_LIMIT = 96000
     private fun prefs(c: Context) = c.getSharedPreferences("remote_diagnostics", Context.MODE_PRIVATE)
@@ -74,11 +75,16 @@ internal object RemoteDiagnostics {
         if (started) return
         started = true
         val c = context.applicationContext
-        executor.scheduleWithFixedDelay({
+        periodic += executor.scheduleWithFixedDelay({
             prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + 300000L).apply()
             runCatching { flush(c) }
         }, 0, 5, TimeUnit.MINUTES)
-        executor.scheduleWithFixedDelay({ runCatching { heartbeat(c) } }, 0, 60, TimeUnit.MINUTES)
+        periodic += executor.scheduleWithFixedDelay({ runCatching { heartbeat(c) } }, 0, 60, TimeUnit.MINUTES)
+    }
+    @Synchronized fun stop() {
+        started = false
+        periodic.forEach { it.cancel(false) }
+        periodic.clear()
     }
     fun connected(c: Context) {
         val app = c.applicationContext

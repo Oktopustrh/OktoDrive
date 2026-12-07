@@ -64,9 +64,11 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
     override fun getCodec() = CodecType.OPUS_VOICE
-    override fun isReady() = running && talking && outgoing.isNotEmpty()
+    @Volatile private var txDrainUntil = 0L
+    private fun canDrainTx() = talking || android.os.SystemClock.elapsedRealtime() < txDrainUntil
+    override fun isReady() = running && canDrainTx() && outgoing.isNotEmpty()
     @Synchronized override fun provide(): ByteArray {
-        if (!running || !talking) return ByteArray(0)
+        if (!running || !canDrainTx()) return ByteArray(0)
         val data = outgoing.poll() ?: return ByteArray(0)
         val n = tx.incrementAndGet()
         if (n == 1L || n % 50 == 0L) log("TX Opus frames handed to TS3J=$n")
@@ -143,13 +145,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     }
     @Synchronized fun press(): Boolean {
         if (!running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
-        outgoing.clear(); talking = true; val token = ++generation
+        txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
         captureThread = Thread({ capture(token) }, "TS-capture").apply { start() }
         log("PTT pressed")
         return true
     }
     @Synchronized fun release() {
-        talking = false; generation++; outgoing.clear()
+        txDrainUntil = if (talking) android.os.SystemClock.elapsedRealtime() + 200L else txDrainUntil
+        talking = false; generation++
         runCatching { recording?.stop() }
         log("PTT released; TX total=${tx.get()}")
     }
@@ -167,19 +170,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         var noiseSuppressor: AudioEffect? = null
         var agc: AudioEffect? = null
         var record: AudioRecord? = null
-        var encoder: MediaCodec? = null
         try {
-            val f = format(1).apply { setInteger(MediaFormat.KEY_BIT_RATE, bitrate) }
-            encoder = runCatching {
-                val candidate = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
-                try {
-                    candidate.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    candidate.start()
-                    candidate
-                } catch (e: Exception) { candidate.release(); throw e }
-            }.onFailure { log("TX platform Opus unavailable: ${it.javaClass.simpleName}; using software encoder") }.getOrNull()
-            val software = if (encoder == null) SoftwareOpusEncoder(bitrate) else null
-            log("TX encoder=${if (software != null) "software" else "platform"}")
+            // A single 20 ms software path avoids device-specific codec buffering and startup delay.
+            val software = SoftwareOpusEncoder(bitrate)
+            log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
@@ -199,8 +193,6 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             var levelFrames = 0
             var txLevelGain = 1f
             val pcm = ByteArray(1920)
-            var pts = 0L
-            val info = MediaCodec.BufferInfo()
             while (running && talking && token == generation) {
                 var filled = 0
                 while (filled < pcm.size && talking && token == generation) {
@@ -224,27 +216,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val scale = minOf(txGain * if (txAgc && !nativeAgc) txLevelGain else 1f, 30000f / peak)
                 for (i in 0 until pcm.size step 2) samples.putShort(i, (samples.getShort(i) * scale).toInt().coerceIn(-30000,30000).toShort())
                 if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak gain=$scale nativeAgc=$nativeAgc")
-                if (software != null) {
-                    val bytes = software.encode(pcm)
-                    synchronized(this) { if (talking && token == generation) outgoing.offer(bytes) }
-                    continue
-                }
-                val platform = checkNotNull(encoder)
-                val index = platform.dequeueInputBuffer(10000)
-                if (index >= 0) {
-                    platform.getInputBuffer(index)?.apply { clear(); put(pcm) }
-                    platform.queueInputBuffer(index,0,pcm.size,pts,0); pts += 20000
-                }
-                while (talking && token == generation) {
-                    val out = platform.dequeueOutputBuffer(info,0)
-                    if (out < 0) break
-                    val buf = platform.getOutputBuffer(out)
-                    if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                        val bytes = ByteArray(info.size)
-                        buf.position(info.offset); buf.get(bytes)
-                        synchronized(this) { if (talking && token == generation) outgoing.offer(bytes) }
-                    }
-                    platform.releaseOutputBuffer(out,false)
+                val bytes = software.encode(pcm)
+                synchronized(this) {
+                    if (talking && token == generation && !outgoing.offer(bytes))
+                        log("TX queue overflow; frame dropped")
                 }
             }
         } catch (e: SecurityException) {
@@ -257,13 +232,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             runCatching { echoCanceler?.release() }
             runCatching { record?.release() }
             recording = null
-            runCatching { encoder?.release() }
-            synchronized(this) { if (token == generation) { talking = false; outgoing.clear() } }
+            synchronized(this) { if (token == generation) { talking = false; txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L } }
             log("Microphone stopped")
         }
     }
     fun close() {
-        running = false; release(); incoming.clear()
+        running = false; release(); txDrainUntil = 0; outgoing.clear(); incoming.clear()
         client?.setVoiceHandler(null); client?.setMicrophone(null)
         playbackThread?.interrupt(); log("Audio closed RX=${rx.get()} TX=${tx.get()}")
     }
