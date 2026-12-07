@@ -99,7 +99,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-ts-0.3.10-signed
+          name: oktodrive-ts-0.3.11-signed
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/test-results/testReleaseUnitTest/*.xml
