@@ -46,7 +46,15 @@ jobs:
         run: |
           git clone https://github.com/Manevolent/ts3j.git "$RUNNER_TEMP/ts3j"
           git -C "$RUNNER_TEMP/ts3j" checkout --detach db57d60c989e399626aa16d921390f5033e6cdeb
-          mvn -B -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install
+          for attempt in 1 2 3; do
+            if mvn -B -U -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 30))"
+            fi
+          done
+          exit 1
       - name: Configure persistent TS signing if available
         env:
           KEYSTORE_BASE64: ${{ secrets.OKTODRIVE_KEYSTORE_BASE64 }}
@@ -106,7 +114,7 @@ jobs:
             app/build/reports/lint-results-release.html
             ${{ runner.temp }}/android7-test-results.txt
       - name: Publish TS update
-        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/ts-tx-exit' && env.OKTODRIVE_KEYSTORE_PATH != ''
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/ts-0.3.14-radio-layout' && env.OKTODRIVE_KEYSTORE_PATH != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

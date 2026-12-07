@@ -1325,8 +1325,6 @@ class MainActivity : Activity() {
 
         val layoutDetails = mutableListOf<View>()
         var updateScreenMode: () -> Unit = {}
-        val headerSpace = View(this)
-        header.addView(headerSpace, LinearLayout.LayoutParams(0, 1, 1f))
         val menuButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_settings)
             contentDescription = "Innstillinger"
@@ -1340,7 +1338,8 @@ class MainActivity : Activity() {
         }
         header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
         root.addView(header)
-        root.addView(spacer(14))
+        val headerGap = spacer(14)
+        root.addView(headerGap)
 
         val serverCard = card()
         setupPanel = serverCard
@@ -1414,7 +1413,8 @@ class MainActivity : Activity() {
         serverCountText = text("▤  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
         channelRow.addView(serverCountText, LinearLayout.LayoutParams(dp(76), dp(56)))
         channelRow.addView(activeChannelText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        channelRow.addView(View(this), LinearLayout.LayoutParams(dp(76), 1))
+        val channelBalance = View(this)
+        channelRow.addView(channelBalance, LinearLayout.LayoutParams(dp(76), 1))
         channelCard.addView(channelRow)
         channelCard.addView(spacer(10))
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -1426,7 +1426,8 @@ class MainActivity : Activity() {
         speakerBlock.addView(speakerCaption)
         speakerBlock.addView(speakerText)
         speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        speakerRow.addView(View(this), LinearLayout.LayoutParams(dp(76), 1))
+        val speakerBalance = View(this)
+        speakerRow.addView(speakerBalance, LinearLayout.LayoutParams(dp(76), 1))
         channelCard.addView(speakerRow)
         val nav = LinearLayout(this)
         nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
@@ -1506,17 +1507,43 @@ class MainActivity : Activity() {
             val compact = radioLayout()
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
             titleBlock.visibility = View.VISIBLE
-            headerSpace.visibility = if (compact) View.VISIBLE else View.GONE
+            val narrowRadio = compact && (
+                prefs.getString("device_profile", "") == "handheld" ||
+                    resources.configuration.screenWidthDp in 1..320
+                )
+            val title = titleBlock.getChildAt(0) as TextView
+            title.textSize = if (narrowRadio) 16f else 23f
+            title.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
+            title.ellipsize = android.text.TextUtils.TruncateAt.END
+            connectionStatus.textSize = if (narrowRadio) 12f else 17f
+            connectionStatus.maxLines = if (narrowRadio) 2 else Int.MAX_VALUE
+            connectionStatus.ellipsize = android.text.TextUtils.TruncateAt.END
+            headerGap.layoutParams.height = dp(if (narrowRadio) 4 else 14)
+            val sideWidth = dp(if (narrowRadio) 34 else 76)
+            listOf(serverCountText, channelCountText, channelBalance, speakerBalance).forEach {
+                it.layoutParams.width = sideWidth
+            }
+            activeChannelText.textSize = if (narrowRadio) 23f else 32f
+            speakerText.textSize = if (narrowRadio) 17f else 22f
+            serverCountText.textSize = if (narrowRadio) 12f else 18f
+            channelCountText.textSize = if (narrowRadio) 12f else 18f
+            connectionBadge.layoutParams = LinearLayout.LayoutParams(
+                dp(if (narrowRadio) 36 else 58), dp(if (narrowRadio) 36 else 58)
+            ).apply { rightMargin = dp(if (narrowRadio) 6 else 12) }
+            menuButton.layoutParams = LinearLayout.LayoutParams(
+                dp(if (narrowRadio) 38 else 54), dp(if (narrowRadio) 38 else 54)
+            )
             channelCard.background = if (compact) null else rounded(Color.rgb(44, 44, 44), 18, border)
             activeChannelText.isClickable = true
             activeChannelText.isLongClickable = true
             if (Build.VERSION.SDK_INT >= 26) activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
-            val radioTopOffset = if (compact) dp(6) else 0
+            val radioTopOffset = if (compact && !narrowRadio) dp(6) else 0
             root.setPadding(inset, inset + radioTopOffset, inset, inset + dp(30) - radioTopOffset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
-            channelCard.setPadding(dp(14), dp(if (compact) 8 else 18), dp(14), dp(10))
+            val channelInset = dp(if (narrowRadio) 4 else 14)
+            channelCard.setPadding(channelInset, dp(if (compact) 8 else 18), channelInset, dp(10))
         }
         updateScreenMode()
         if (savedInstanceState == null || !prefs.contains("screen_mode")) root.post {
