@@ -109,6 +109,7 @@ class MainActivity : Activity() {
         }
     }
     private var beforeAfk: Int? = null
+    private val afkActionGate = AfkActionGate()
     private var afkPending = false
     private fun refreshMuteUi() {
         screenRoot?.setBackgroundColor(if (mutedSpeaker) if (prefs.getBoolean("mute_green", false)) Color.rgb(22, 48, 32) else Color.rgb(60, 36, 22) else Color.rgb(32, 32, 32))
@@ -123,6 +124,11 @@ class MainActivity : Activity() {
         if (!client.connected() || tsBusy || afkPending) return
         val afk = snapshot.channels.firstOrNull { it.name.trim().equals("AFK",true) && !it.decorative }?.id
         if (afk == null) { Toast.makeText(this,"Fant ikke AFK-rom",Toast.LENGTH_SHORT).show(); return }
+        if (!afkActionGate.accept(android.os.SystemClock.elapsedRealtime())) {
+            client.logUi("AFK duplicate ignored active=${snapshot.activeId} previous=$beforeAfk")
+            return
+        }
+        stopBrowseHold(true)
         val entering = beforeAfk == null && snapshot.activeId != afk
         val target = if (entering) afk else beforeAfk
         if (entering) {
