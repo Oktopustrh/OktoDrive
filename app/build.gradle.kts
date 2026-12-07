@@ -3,7 +3,8 @@ android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1039; versionName = "0.3.9"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1040; versionName = "0.3.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    testBuildType = "release"
     buildFeatures { buildConfig = true }
     val testPassword = System.getenv("OKTODRIVE_TS_TEST_PASSWORD").orEmpty()
     require(testPassword.isEmpty() || testPassword.matches(Regex("[0-9]{4,16}"))) { "Invalid test password format" }

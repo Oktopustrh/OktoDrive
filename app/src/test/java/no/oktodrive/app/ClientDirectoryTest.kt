@@ -2,6 +2,14 @@ package no.oktodrive.app
 import org.junit.Assert.*
 import org.junit.Test
 class ClientDirectoryTest {
+    @Test fun sameUidRejoiningWithPartialFieldsKeepsName() {
+        val d = ClientDirectory()
+        d.update(430, "Odd Skaset B8000", "a", 1, 0)
+        d.leave(430)
+        d.update(430, uid = "a", channel = 2, newPresence = true)
+        assertEquals("Odd Skaset B8000", d.name(430))
+        assertEquals(1, d.count(2))
+    }
     @Test fun retainsNameAcrossBlankUpdatesAndLeave() {
         val d=ClientDirectory();d.update(430,"Odd Skaset B8000","a",1,0)
         d.update(430,"Klient 430");d.update(430,"");d.leave(430)
