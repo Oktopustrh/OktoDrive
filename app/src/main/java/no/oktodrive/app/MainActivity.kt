@@ -677,20 +677,17 @@ class MainActivity : Activity() {
     private lateinit var setupPanel: LinearLayout
     private fun toggleSetup() { setupPanel.visibility = if (setupPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
     private var mutedSpeaker = false
-    private var lastVoiceTime = -1L
-    private var lastVoiceId = -1
+    private val lastSpeakerName = LastSpeakerName()
     private var lastVoiceName = ""
-    private var lastVoiceIdentity = ""
     private val speakerTick = object : Runnable {
         override fun run() {
             val client = ts
             if (client != null && mumbleConnected && !client.connected()) { lostConnection(client); return }
             val voice = client?.voiceStatus()
-            if (voice != null && (voice.first != lastVoiceId || voice.second != lastVoiceTime)) {
+            if (voice != null) {
                 val identity = client?.speakerIdentity(voice.first).orEmpty()
                 val resolved = client?.speakerName(voice.first).orEmpty()
-                if (identity != lastVoiceIdentity || voice.first != lastVoiceId || !resolved.startsWith("Klient ") || lastVoiceName.isBlank()) lastVoiceName = resolved
-                lastVoiceIdentity = identity; lastVoiceId = voice.first; lastVoiceTime = voice.second
+                lastVoiceName = lastSpeakerName.update(voice.first, identity, resolved)
             }
             if (::serverCountText.isInitialized) {
                 val visible = prefs.getBoolean("show_counts", true)

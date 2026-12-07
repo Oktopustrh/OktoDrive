@@ -1,12 +1,14 @@
 import hashlib, json, os, re, subprocess, tempfile
 from pathlib import Path
 
-apk, = Path("app/build/outputs/apk/debug").glob("*.apk")
+apk, = Path("app/build/outputs/apk/release").glob("*.apk")
 sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
 badging = subprocess.check_output([str(sdk/"aapt"),"dump","badging",str(apk)],text=True)
 p = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",badging)
 minimum = re.search(r"sdkVersion:'(\d+)'",badging)
 assert p and minimum and p[1]=="no.oktodrive.ts", "Unexpected application ID"
+assert "application-debuggable" not in badging, "Only a release APK may be published"
+assert not os.environ.get("OKTODRIVE_TS_TEST_PASSWORD"), "Private password must not be embedded"
 cert = subprocess.check_output([str(sdk/"apksigner"),"verify","--print-certs",str(apk)],text=True)
 signers = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)",cert)
 assert len(signers)==1
@@ -35,12 +37,23 @@ with tempfile.TemporaryDirectory() as d:
         raise RuntimeError("Could not verify previous release: "+prior.stderr)
     (root/"update-ts.json").write_text(json.dumps(metadata,indent=2))
     (root/name).write_bytes(apk.read_bytes())
+    checksum = root/(name+".sha256")
+    checksum.write_text(metadata["sha256"]+"  "+name+"\n")
     if gh("release","view",tag,"--repo",repo,check=False).returncode!=0:
-        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","TeamSpeak test variant. Android confirmation required.","--latest=false","--repo",repo)
+        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Android 7+. Fixes delayed last-speaker names and adds domain-scoped public CA roots for older radios. Signed with the existing key; install over the current app. Older TM7 builds with a certificate error need one manual update. Android confirmation required.","--latest=false","--repo",repo)
     else:
         raise RuntimeError("Version release already exists; increase versionCode")
+    # Verify the actual public versioned APK before advertising it in the channel.
+    verified = root/"verified"
+    verified.mkdir()
+    gh("release","download",tag,"--pattern",name,"--dir",str(verified),"--repo",repo)
+    assert hashlib.sha256((verified/name).read_bytes()).hexdigest()==metadata["sha256"], "Published APK differs"
     if prior.returncode!=0:
         gh("release","create","ts-latest",str(root/"update-ts.json"),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS update channel","--notes","Manifest points to a versioned APK.","--latest=false","--repo",repo)
     else:
         gh("release","upload","ts-latest",str(root/"update-ts.json"),"--clobber","--repo",repo)
+    channel = root/"channel"
+    channel.mkdir()
+    gh("release","download","ts-latest","--pattern","update-ts.json","--dir",str(channel),"--repo",repo)
+    assert json.loads((channel/"update-ts.json").read_text())==metadata, "Update channel verification failed"
     print("Published",metadata["versionName"])

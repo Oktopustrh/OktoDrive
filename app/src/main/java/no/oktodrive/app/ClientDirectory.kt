@@ -6,7 +6,8 @@ internal class ClientDirectory {
     private val entries = java.util.concurrent.ConcurrentHashMap<Int, Entry>()
     @Synchronized fun update(id: Int, name: String? = null, uid: String? = null, channel: Int? = null, type: Int? = null, bot: Boolean? = null, newPresence: Boolean = false) {
         val old = entries[id]
-        val reused = old != null && (uid != null && old.uid != null && uid != old.uid || newPresence && old.channel == null)
+        val reused = old != null && (uid != null && old.uid != null && uid != old.uid ||
+            newPresence && old.channel == null && (uid == null || old.uid == null))
         val previous = if (reused) null else old
         val validName = name?.trim()?.takeIf { it.isNotEmpty() && it != "Klient $id" }
         entries[id] = Entry(validName ?: previous?.name, uid ?: previous?.uid, channel ?: previous?.channel, type ?: previous?.type, bot ?: previous?.bot ?: false, if (reused || old == null) (old?.generation ?: 0) + 1 else old.generation)

@@ -13,6 +13,63 @@ import io.github.jaredmdobson.concentus.OpusDecoder
 @RunWith(AndroidJUnit4::class)
 class Android7CompatibilityTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    @Test fun testGithubUpdateHttpsWithBundledRootsAndNormalTrust() {
+        val context = instrumentation.targetContext
+        assertTrue("Public APK must not contain a test-server password", BuildConfig.TEST_SERVER_PASSWORD.isEmpty())
+        val http = UpdateHttp(context)
+        val api = "https://api.github.com/repos/Oktopustrh/OktoDrive/releases/tags/ts-latest"
+        val release = http.json(api, "instrumentation-release")
+        val assets = release.getJSONArray("assets")
+        val manifestUrl = (0 until assets.length()).map { assets.getJSONObject(it) }
+            .first { it.getString("name") == "update-ts.json" }.getString("browser_download_url")
+        val manifest = http.json(manifestUrl, "instrumentation-manifest")
+        val apkUrl = manifest.getString("downloadUrl")
+        val apk = http.download(apkUrl, "instrumentation-apk")
+        fun sha(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        assertEquals(manifest.getString("sha256"), sha(apk))
+
+        // Reproduce an OEM with no usable system roots: only the shipped public
+        // CA bundle is used for these handshakes. Hostname verification stays on.
+        val certificates = context.resources.openRawResource(R.raw.github_update_roots).use {
+            java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(it)
+        }
+        assertEquals(8, certificates.size)
+        val store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply { load(null) }
+        certificates.forEachIndexed { index, cert -> store.setCertificateEntry("root-$index", cert) }
+        val managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+        val tls = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }
+        val hosts = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
+        fun bundledOnly(address: String): ByteArray {
+            var url = java.net.URL(address)
+            repeat(8) {
+                assertEquals("https", url.protocol)
+                assertTrue("Unexpected redirect host ${url.host}", url.host in hosts)
+                val c = (url.openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                    sslSocketFactory = tls.socketFactory
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000; readTimeout = 30000
+                    setRequestProperty("User-Agent", "OktoDrive-TS-Android7-test")
+                }
+                try {
+                    val code = c.responseCode
+                    android.util.Log.i("OktoDriveTlsTest", "bundle-only host=${url.host} HTTP=$code cipher=${c.cipherSuite}")
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        url = java.net.URL(url, c.getHeaderField("Location"))
+                    } else {
+                        assertEquals(200, code)
+                        return c.inputStream.use { it.readBytes() }
+                    }
+                } finally { c.disconnect() }
+            }
+            throw AssertionError("Too many redirects")
+        }
+        val rootRelease = org.json.JSONObject(String(bundledOnly(api), Charsets.UTF_8))
+        assertEquals("ts-latest", rootRelease.getString("tag_name"))
+        val rootManifest = org.json.JSONObject(String(bundledOnly(manifestUrl), Charsets.UTF_8))
+        assertEquals(manifest.getString("sha256"), rootManifest.getString("sha256"))
+        assertEquals(manifest.getString("sha256"), sha(bundledOnly(apkUrl)))
+    }
     @Test fun testStartupAndForegroundService() {
         val context = instrumentation.targetContext
         context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).commit()

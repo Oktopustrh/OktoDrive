@@ -8,11 +8,10 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import android.widget.Toast
 import org.json.JSONObject
-import java.net.URL
 import java.security.MessageDigest
 
 internal class UpdateInstaller(private val activity: Activity, private val releaseApi: String) {
-    private fun json(url: String): JSONObject = JSONObject(URL(url).openConnection().apply { connectTimeout=10000; readTimeout=15000 }.getInputStream().bufferedReader().use { it.readText() })
+    private val http = UpdateHttp(activity.applicationContext)
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
     @Suppress("DEPRECATION")
     private fun signers(): Set<String> {
@@ -25,16 +24,17 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
     fun check() {
         Thread {
             try {
-                val assets = json(releaseApi).getJSONArray("assets")
+                val assets = http.json(releaseApi, "release").getJSONArray("assets")
                 val manifest = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name") == "update-ts.json" } ?: throw java.io.FileNotFoundException()
                 val uri = java.net.URI(manifest.getString("browser_download_url"))
                 require(uri.scheme == "https" && uri.host == "github.com" && uri.rawPath.startsWith("/Oktopustrh/OktoDrive/releases/download/"))
-                val m = json(uri.toString())
+                val m = http.json(uri.toString(), "manifest")
                 val update = AppUpdate(m.getString("applicationId"),m.getLong("versionCode"),m.getString("versionName"),m.getInt("minSdk"),m.getString("certificateSha256"),m.getString("downloadUrl"))
                 val installed = activity.packageManager.getPackageInfo(activity.packageName,0)
                 @Suppress("DEPRECATION") val code = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
                 val reason = UpdatePolicy.rejection(update,activity.packageName,code,Build.VERSION.SDK_INT,signers())
-                if (reason != null) { dialog(reason); return@Thread }
+                DiagnosticJournal.write(activity, "UPDATE versions installed=$code available=${update.versionCode} reason=${reason ?: "new-version"}")
+                if (reason != null) { dialog(reason + "\n\nInstallert: ${installed.versionName} ($code)\nTilgjengelig: ${update.versionName} (${update.versionCode})"); return@Thread }
                 val hash = m.getString("sha256")
                 require(hash.matches(Regex("[0-9a-fA-F]{64}")))
                 activity.runOnUiThread {
@@ -42,8 +42,8 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
                         .setMessage("Last ned og installer oppdateringen. Android ber om bekreftelse. Identitet og innstillinger beholdes.")
                         .setNegativeButton("Senere",null).setPositiveButton("Oppdater") { _,_ -> install(update,hash) }.show()
                 }
-            } catch (e: java.io.FileNotFoundException) { dialog("Ingen TS-oppdatering er publisert ennå.") }
-              catch (e: Exception) { dialog("Kunne ikke sjekke oppdatering: " + e.localizedMessage) }
+            } catch (e: java.io.FileNotFoundException) { http.failure(e); dialog("Ingen TS-oppdatering er publisert ennå.") }
+              catch (e: Exception) { dialog("Kunne ikke sjekke oppdatering: " + http.failure(e)) }
         }.start()
     }
     private fun install(update: AppUpdate, hash: String) {
@@ -57,13 +57,7 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
             var id = -1
             val installer = activity.packageManager.packageInstaller
             try {
-                val connection = URL(update.downloadUrl).openConnection().apply { connectTimeout=15000; readTimeout=30000 }
-                val bytes = connection.getInputStream().use { input ->
-                    val output = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(32768)
-                    while (true) { val n=input.read(buf); if(n<0) break; require(output.size()+n<=50*1024*1024); output.write(buf,0,n) }
-                    output.toByteArray()
-                }
+                val bytes = http.download(update.downloadUrl, "apk")
                 require(digest(bytes).equals(hash,true)) { "Sjekksum stemmer ikke" }
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 params.setAppPackageName(activity.packageName)
@@ -74,7 +68,7 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
                     val pending = PendingIntent.getBroadcast(activity,id,intent,PendingIntent.FLAG_UPDATE_CURRENT or (if(Build.VERSION.SDK_INT>=31) PendingIntent.FLAG_MUTABLE else 0))
                     session.commit(pending.intentSender)
                 }
-            } catch(e:Exception) { if(id>=0) runCatching { installer.abandonSession(id) }; dialog("Oppdatering feilet: " + e.localizedMessage) }
+            } catch(e:Exception) { if(id>=0) runCatching { installer.abandonSession(id) }; dialog("Oppdatering feilet: " + http.failure(e)) }
         }.start()
     }
 }
