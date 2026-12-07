@@ -34,7 +34,7 @@ class Android7CompatibilityTest {
         val certificates = context.resources.openRawResource(R.raw.github_update_roots).use {
             java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(it)
         }
-        assertEquals(10, certificates.size)
+        assertEquals(12, certificates.size)
         val store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply { load(null) }
         certificates.forEachIndexed { index, cert -> store.setCertificateEntry("root-$index", cert) }
         val managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }

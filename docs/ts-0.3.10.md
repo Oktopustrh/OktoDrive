@@ -28,6 +28,7 @@ Only GitHub hosts use these additional anchors. Issuer documentation:
 - https://www.sectigo.com/knowledge-base/detail/Sectigo-Public-Root-CAs-Migration
 - https://knowledge.digicert.com/general-information/digicert-trusted-root-authority-certificates
 - https://learn.microsoft.com/en-us/security/trusted-root/participants-list
+- https://letsencrypt.org/certificates/
 - https://developer.android.com/privacy-and-security/security-config
 
 | Root | SHA-256 |
@@ -42,6 +43,13 @@ Only GitHub hosts use these additional anchors. Issuer documentation:
 | Microsoft ECC Root Certificate Authority 2017 | 358df39d764af9e1b766e9c972df352ee15cfac227af6ad1d70e8e4a6edcba02 |
 | DigiCert TLS RSA4096 Root G5 | 371a00dc0533b3721a7eeb40e8419e70799d2b0a0f2c1d80693165f7cec4ad75 |
 | DigiCert TLS ECC P384 Root G5 | 018e13f0772532cf809bd1b17281867283fc48c6e13be9c69812854a490c1b05 |
+| ISRG Root X1 | 96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6 |
+| ISRG Root X2 | 69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470 |
+
+The live TLS probe on 2026-12-07 observed Sectigo E36/E46 for the API and
+website, and Let's Encrypt YR1 → Root YR → ISRG Root X1 for release assets.
+The Android 7 emulator reproduced the missing trust anchor at the manifest
+download before ISRG roots were added.
 
 ## Installation
 
