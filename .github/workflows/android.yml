@@ -107,7 +107,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-ts-0.3.14-signed
+          name: oktodrive-ts-0.3.15-signed
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/test-results/testReleaseUnitTest/*.xml
