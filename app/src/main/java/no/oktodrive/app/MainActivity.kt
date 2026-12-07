@@ -1513,7 +1513,8 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 26) activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
-            root.setPadding(inset, inset, inset, inset + dp(30))
+            val radioTopOffset = if (compact) dp(6) else 0
+            root.setPadding(inset, inset + radioTopOffset, inset, inset + dp(30) - radioTopOffset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
             channelCard.setPadding(dp(14), dp(if (compact) 8 else 18), dp(14), dp(10))
         }
