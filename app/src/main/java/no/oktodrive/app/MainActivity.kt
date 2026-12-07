@@ -632,7 +632,7 @@ class MainActivity : Activity() {
                     mumbleConnected = true
                     reconnecting = false
                     retryCount = 0
-                    connectionStatus.text = "● Tilkoblet TeamSpeak – lydtest"
+                    connectionStatus.text = "● Tilkoblet"
                     setRadioEnabled(true)
                     refreshMuteUi()
                     setupPanel.visibility = View.GONE
@@ -711,7 +711,7 @@ class MainActivity : Activity() {
                     hint.text = if (!prefs.getBoolean("show_hints", true)) "" else hintLabel(index + 1)
                 }
             }
-            if (::speakerCaption.isInitialized) speakerCaption.text = if (voice != null && android.os.SystemClock.elapsedRealtime()-voice.second < 900) "SNAKKER NÅ" else "SISTE TALER"
+
             val label = when {
                 afkPending -> "Bytter kanal …"
                 mutedSpeaker -> "Mute / AFK"
@@ -720,6 +720,14 @@ class MainActivity : Activity() {
                 voice != null -> lastVoiceName
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
+            }
+            if (::speakerCaption.isInitialized) {
+                val showSpeaker = voice != null && !afkPending && !mutedSpeaker &&
+                    client?.isTransmitting() != true
+                speakerCaption.visibility = if (showSpeaker) View.VISIBLE else View.GONE
+                speakerCaption.text = if (voice != null &&
+                    android.os.SystemClock.elapsedRealtime() - voice.second < 900
+                ) "SNAKKER NÅ" else "SISTE TALER"
             }
             if (::speakerText.isInitialized && speakerText.text.toString() != label) speakerText.text = label
             refreshHandler.postDelayed(this, 250)
@@ -1422,7 +1430,7 @@ class MainActivity : Activity() {
         channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
         speakerRow.addView(channelCountText, LinearLayout.LayoutParams(dp(76), dp(64)))
         val speakerBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        speakerCaption = text("SISTE TALER", 12f, muted).apply { gravity = Gravity.CENTER }
+        speakerCaption = text("SISTE TALER", 12f, muted).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         speakerBlock.addView(speakerCaption)
         speakerBlock.addView(speakerText)
         speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1516,20 +1524,23 @@ class MainActivity : Activity() {
             title.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
             title.ellipsize = android.text.TextUtils.TruncateAt.END
             connectionStatus.textSize = if (narrowRadio) 12f else 17f
-            connectionStatus.maxLines = if (narrowRadio) 2 else Int.MAX_VALUE
+            connectionStatus.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
             connectionStatus.ellipsize = android.text.TextUtils.TruncateAt.END
             headerGap.layoutParams.height = dp(if (narrowRadio) 4 else 14)
             val sideWidth = dp(if (narrowRadio) 34 else 76)
             listOf(serverCountText, channelCountText, channelBalance, speakerBalance).forEach {
                 it.layoutParams.width = sideWidth
             }
-            activeChannelText.textSize = if (narrowRadio) 23f else 32f
-            speakerText.textSize = if (narrowRadio) 17f else 22f
+            activeChannelText.textSize = if (narrowRadio) 27f else 32f
+            speakerText.textSize = if (narrowRadio) 20f else 22f
             serverCountText.textSize = if (narrowRadio) 12f else 18f
             channelCountText.textSize = if (narrowRadio) 12f else 18f
             connectionBadge.layoutParams = LinearLayout.LayoutParams(
-                dp(if (narrowRadio) 36 else 58), dp(if (narrowRadio) 36 else 58)
+                dp(if (narrowRadio) 72 else 58), dp(if (narrowRadio) 72 else 58)
             ).apply { rightMargin = dp(if (narrowRadio) 6 else 12) }
+            connectionBadge.getChildAt(0).layoutParams = FrameLayout.LayoutParams(
+                dp(if (narrowRadio) 72 else 42), dp(if (narrowRadio) 72 else 42), Gravity.CENTER
+            )
             menuButton.layoutParams = LinearLayout.LayoutParams(
                 dp(if (narrowRadio) 38 else 54), dp(if (narrowRadio) 38 else 54)
             )
@@ -1563,7 +1574,7 @@ class MainActivity : Activity() {
             mumbleConnected = true
             updateConnectionBadge(true)
             setupPanel.visibility = View.GONE
-            connectionStatus.text = "● Tilkoblet TeamSpeak"
+            connectionStatus.text = "● Tilkoblet"
             connectionStatus.setTextColor(Color.rgb(73, 210, 115))
             logoutButton.isEnabled = true
             connectButton.text = "KOBLE FRA"
