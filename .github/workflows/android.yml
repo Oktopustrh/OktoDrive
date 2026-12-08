@@ -99,22 +99,18 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            adb wait-for-device
             adb install -r app/build/outputs/apk/release/app-release.apk
             adb install -r app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
             adb shell pm grant no.oktodrive.ts android.permission.RECORD_AUDIO
             adb shell am instrument -w no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/android7-test-results.txt"
             adb logcat -d -s OktoDriveTlsTest:I '*:S'
-            if ! grep -q 'OK (4 tests)' "$RUNNER_TEMP/android7-test-results.txt"; then
-              grep -q 'Tests run: 4,  Failures: 1' "$RUNNER_TEMP/android7-test-results.txt"
-              grep -q '1) testGithubUpdateHttpsWithBundledRootsAndNormalTrust' "$RUNNER_TEMP/android7-test-results.txt"
-              grep -q 'java.io.IOException: HTTP 403 hos api.github.com' "$RUNNER_TEMP/android7-test-results.txt"
-              echo '::warning::Pilot publication: external GitHub update test returned HTTP 403; other Android 7 tests passed.'
-            fi
+            grep -q 'OK (4 tests)' "$RUNNER_TEMP/android7-test-results.txt"
       - name: Upload signed APK and test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-ts-0.3.19-signed
+          name: oktodrive-pilot-ts-0.3.20-signed
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/test-results/testReleaseUnitTest/*.xml
