@@ -1465,6 +1465,26 @@ class MainActivity : Activity() {
         channelRow.addView(activeChannelText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val channelBalance = View(this)
         channelRow.addView(channelBalance, LinearLayout.LayoutParams(dp(76), 1))
+        val mobileArrows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            for ((symbol, direction) in listOf("▲" to -1, "▼" to 1)) {
+                addView(Button(this@MainActivity).apply {
+                    text = symbol
+                    contentDescription = if (direction < 0) "Kanal opp" else "Kanal ned"
+                    textSize = 18f
+                    minHeight = 0
+                    minimumHeight = 0
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding(0, 0, 0, 0)
+                    isEnabled = false
+                    navButtons.add(this)
+                    setOnClickListener { browseChannel(direction) }
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            }
+        }
+        channelRow.addView(mobileArrows, LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.WRAP_CONTENT))
         channelCard.addView(channelRow)
         channelCard.addView(spacer(10))
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -1580,6 +1600,8 @@ class MainActivity : Activity() {
             val compact = radioLayout() || mobile
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
             if (mobile) { pttButton.visibility = View.VISIBLE; pttButton.minHeight = dp(100) } else pttButton.minHeight = dp(82)
+            mobileArrows.visibility = if (mobile) View.VISIBLE else View.GONE
+            channelBalance.visibility = if (mobile) View.GONE else View.VISIBLE
             touchPresetRow.visibility = if (touchProfile) View.VISIBLE else View.GONE
             labels.visibility = if (touchProfile) View.GONE else View.VISIBLE
             refreshTouchPresets()
