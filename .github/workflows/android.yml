@@ -19,6 +19,7 @@ jobs:
               pkcs = subprocess.run(['openssl', 'crl2pkcs7', '-nocrl', '-certfile', '/dev/stdin'], input=chain, capture_output=True, check=True).stdout
               subprocess.run(['openssl', 'pkcs7', '-print_certs', '-noout'], input=pkcs, check=True)
   build:
+    needs: tls-chains
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,14 +111,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-pilot-ts-0.3.20-signed
+          name: oktodrive-pilot-ts-${{ github.run_number }}-signed
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/test-results/testReleaseUnitTest/*.xml
             app/build/reports/lint-results-release.html
             ${{ runner.temp }}/android7-test-results.txt
       - name: Publish TS update
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/test/ts-0.3.16-tx-level' && steps.verify_apk.outcome == 'success' && steps.android7.outcome == 'success' }}
+        if: ${{ success() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/ts-') && steps.verify_apk.outcome == 'success' && steps.android7.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
