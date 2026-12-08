@@ -33,8 +33,10 @@ jobs:
           if [ ! -x "$sdk/aapt" ]; then
             sdkmanager 'build-tools;35.0.0'
           fi
-          "$sdk/aapt" dump badging app/build/outputs/apk/release/app-release.apk | tee /tmp/pilot-badging
-          grep -q "versionCode:'1049' versionName:'0.3.19'" /tmp/pilot-badging
+          "$sdk/aapt" dump badging app/build/outputs/apk/release/app-release.apk > /tmp/pilot-badging
+          cat /tmp/pilot-badging
+          grep -F "versionCode:'1049'" /tmp/pilot-badging >/dev/null
+          grep -F "versionName:'0.3.19'" /tmp/pilot-badging >/dev/null
           "$sdk/apksigner" verify --min-sdk-version 24 app/build/outputs/apk/release/app-release.apk
           export GITHUB_SHA=42cded8d602ca5e4d73a701cfef4c6d7ad0ac265
           python3 tools/publish_ts.py
