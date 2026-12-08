@@ -1315,7 +1315,7 @@ class MainActivity : Activity() {
 
         val titleBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(text("OktoDrive TS", 23f, navy, true).apply { val label = android.text.SpannableString(text); label.setSpan(android.text.style.ForegroundColorSpan(Color.rgb(238,90,90)), label.length - 2, label.length, 0); text = label })
+            addView(text(getString(R.string.app_name), 23f, navy, true))
             addView(
                 text("●  Ikke tilkoblet", 17f, Color.rgb(190, 55, 45)).also {
                     connectionStatus = it

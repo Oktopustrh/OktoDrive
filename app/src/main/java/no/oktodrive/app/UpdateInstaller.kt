@@ -38,7 +38,7 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
                 val hash = m.getString("sha256")
                 require(hash.matches(Regex("[0-9a-fA-F]{64}")))
                 activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed) AlertDialog.Builder(activity).setTitle("Ny OktoDrive TS " + update.versionName)
+                    if (!activity.isFinishing && !activity.isDestroyed) AlertDialog.Builder(activity).setTitle("Ny ${activity.getString(R.string.app_name)} ${update.versionName}")
                         .setMessage("Last ned og installer oppdateringen. Android ber om bekreftelse. Identitet og innstillinger beholdes.")
                         .setNegativeButton("Senere",null).setPositiveButton("Oppdater") { _,_ -> install(update,hash) }.show()
                 }
@@ -49,7 +49,7 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
     private fun install(update: AppUpdate, hash: String) {
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
             activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:" + activity.packageName)))
-            dialog("Tillat installasjon fra OktoDrive TS, og trykk Sjekk oppdatering igjen.")
+            dialog("Tillat installasjon fra ${activity.getString(R.string.app_name)}, og trykk Sjekk oppdatering igjen.")
             return
         }
         Toast.makeText(activity,"Laster ned oppdatering…",Toast.LENGTH_SHORT).show()

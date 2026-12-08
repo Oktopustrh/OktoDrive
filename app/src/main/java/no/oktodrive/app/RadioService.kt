@@ -29,7 +29,7 @@ internal class RadioService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         startForeground(NOTIFICATION_ID, builder
-            .setContentTitle("OktoDrive TS")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText("Radiosesjon aktiv")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openRadio)
