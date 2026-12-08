@@ -1,0 +1,40 @@
+name: Publish verified Pilot 0.3.19
+on:
+  push:
+    branches: [test/ts-0.3.16-tx-level]
+    paths: ['.github/workflows/publish-pilot-0319.yml']
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 42cded8d602ca5e4d73a701cfef4c6d7ad0ac265
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '16159938692'
+          run-id: '48044724594'
+          github-token: ${{ github.token }}
+          path: pilot-artifact
+      - name: Verify and publish existing signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/build/outputs/apk/release
+          mapfile -t apks < <(find pilot-artifact -name app-release.apk)
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" app/build/outputs/apk/release/app-release.apk
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$sdk/aapt" ]; then
+            sdkmanager 'build-tools;35.0.0'
+          fi
+          "$sdk/aapt" dump badging app/build/outputs/apk/release/app-release.apk | tee /tmp/pilot-badging
+          grep -q "versionCode:'1049' versionName:'0.3.19'" /tmp/pilot-badging
+          "$sdk/apksigner" verify --min-sdk-version 24 app/build/outputs/apk/release/app-release.apk
+          export GITHUB_SHA=42cded8d602ca5e4d73a701cfef4c6d7ad0ac265
+          python3 tools/publish_ts.py
