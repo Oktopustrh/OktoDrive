@@ -159,9 +159,22 @@ internal class TeamSpeakConnection(private val context: Context) {
     fun serverUserCount(): Int? = if (fullRoster && connected()) directory.count() else null
     fun channelUserCount(): Int? = if (connected() && ownChannel != null) directory.count(ownChannel) else null
     fun setAudioOptions(attenuationDb: Int, bitrate: Int) {
-        audio?.let { it.txAttenuationDb = attenuationDb; it.bitrate = bitrate.coerceIn(12000, 48000) }
+        audio?.let { it.txAttenuationDb = attenuationDb; it.bitrate = bitrate.coerceIn(16000, 48000) }
     }
     fun setVolume(value: Float) { audio?.gain = value }
+    fun setLocalSilence(value: Boolean) { audio?.setLocalSilence(value) }
+    fun signalAfk(value: Boolean, done: (Result<Unit>) -> Unit) {
+        worker.execute {
+            done(command("AFK clientupdate muted=$value") {
+                val cmd = com.github.manevolent.ts3j.command.SingleCommand("clientupdate", com.github.manevolent.ts3j.protocol.ProtocolRole.CLIENT)
+                val flag = if (value) "1" else "0"
+                cmd.add(com.github.manevolent.ts3j.command.parameter.CommandSingleParameter("client_input_muted", flag))
+                cmd.add(com.github.manevolent.ts3j.command.parameter.CommandSingleParameter("client_output_muted", flag))
+                requireConnected().executeCommand(cmd).complete()
+                Unit
+            })
+        }
+    }
     fun setReceiveAgc(enabled: Boolean) { audio?.rxAgc = enabled }
     fun isTransmitting(): Boolean = audio?.isTransmitting() == true
     private fun eventSnapshot(): Snapshot {
