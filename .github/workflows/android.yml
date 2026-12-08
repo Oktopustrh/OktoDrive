@@ -107,14 +107,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-ts-0.3.18-signed
+          name: oktodrive-ts-0.3.19-signed
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/test-results/testReleaseUnitTest/*.xml
             app/build/reports/lint-results-release.html
             ${{ runner.temp }}/android7-test-results.txt
       - name: Publish TS update
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test/ts-0.3.16-tx-level' && env.OKTODRIVE_KEYSTORE_PATH != ''
+        if: false
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

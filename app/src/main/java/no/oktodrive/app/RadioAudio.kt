@@ -61,8 +61,20 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
     override fun getCodec() = CodecType.OPUS_VOICE
+    @Volatile private var locallySilent = false
+    @Synchronized fun setLocalSilence(value: Boolean) {
+        if (locallySilent == value) return
+        locallySilent = value
+        if (value) {
+            release()
+            txDrainUntil = 0
+            outgoing.clear()
+        }
+        clearSpeaker()
+        log("AFK local silence=$value")
+    }
     @Volatile private var txDrainUntil = 0L
-    private fun canDrainTx() = talking || android.os.SystemClock.elapsedRealtime() < txDrainUntil
+    private fun canDrainTx() = !locallySilent && (talking || android.os.SystemClock.elapsedRealtime() < txDrainUntil)
     override fun isReady() = running && canDrainTx() && outgoing.isNotEmpty()
     @Synchronized override fun provide(): ByteArray {
         if (!running || !canDrainTx()) return ByteArray(0)
@@ -75,7 +87,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         client = socket
         running = true
         socket.setVoiceHandler { packet ->
-            if (running && packet.codecData.isNotEmpty()) {
+            if (running && !locallySilent && packet.codecData.isNotEmpty()) {
                 speaker = packet.clientId to android.os.SystemClock.elapsedRealtime()
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
@@ -126,7 +138,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     val channels = when(frame.codec) { CodecType.OPUS_VOICE -> 1; CodecType.OPUS_MUSIC -> 2; else -> continue }
                     mixer.offer(frame.sender, frame.sequence, channels, frame.data, frame.receivedAt)
                 }
-                val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking) 0f else gain, rxAgc, ::isMuted)
+                val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, ::isMuted)
                 var offset = 0
                 while (running && offset < samples.size) {
                     val n = track.write(samples, offset, samples.size-offset, AudioTrack.WRITE_BLOCKING)
@@ -141,7 +153,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         finally { runCatching { track?.stop() }; runCatching { track?.release() } }
     }
     @Synchronized fun press(): Boolean {
-        if (!running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
+        if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
         captureThread = Thread({ capture(token) }, "TS-capture").apply { start() }
         log("PTT pressed")

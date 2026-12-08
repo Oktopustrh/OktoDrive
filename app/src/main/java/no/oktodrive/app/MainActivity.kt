@@ -122,45 +122,39 @@ class MainActivity : Activity() {
         val client = ts ?: return
         val snapshot = latestSnapshot ?: return
         if (!client.connected() || tsBusy || afkPending) return
-        val afk = snapshot.channels.firstOrNull { it.name.trim().equals("AFK",true) && !it.decorative }?.id
-        if (afk == null) { Toast.makeText(this,"Fant ikke AFK-rom",Toast.LENGTH_SHORT).show(); return }
-        if (!afkActionGate.accept(android.os.SystemClock.elapsedRealtime())) {
-            client.logUi("AFK duplicate ignored active=${snapshot.activeId} previous=$beforeAfk")
-            return
-        }
+        if (!afkActionGate.accept(android.os.SystemClock.elapsedRealtime())) return
         stopBrowseHold(true)
-        val entering = beforeAfk == null && snapshot.activeId != afk
-        val target = if (entering) afk else beforeAfk
+        stopHardwarePtt()
+        val entering = !mutedSpeaker
         if (entering) {
-            beforeAfk = snapshot.activeId?.takeIf { it != afk }
-            stopHardwarePtt()
+            beforeAfk = snapshot.activeId
             mutedSpeaker = true
+            client.setLocalSilence(true)
             client.setVolume(0f)
         }
         afkPending = true
-        tsBusy = true
         refreshMuteUi()
-        client.logUi("AFK toggle entering=$entering target=$target previous=$beforeAfk")
-        fun finish(result: Result<TeamSpeakConnection.Snapshot>) {
-            runOnUiThread {
-                if (isDestroyed || ts !== client) return@runOnUiThread
-                afkPending = false
-                tsBusy = false
-                if (result.isSuccess) {
-                    mutedSpeaker = entering
-                    if (!entering) beforeAfk = null
-                    result.getOrNull()?.let { renderTsSnapshot(it) }
-                } else {
-                    if (entering) { mutedSpeaker = false; beforeAfk = null }
-                    Toast.makeText(this,"AFK-bytte avvist: " + result.exceptionOrNull()?.localizedMessage,Toast.LENGTH_LONG).show()
-                }
-                client.setVolume(if (mutedSpeaker) 0f else receiveGain())
-                refreshMuteUi()
-                if (!client.connected()) lostConnection(client)
+        client.logUi("AFK requested=$entering channel=${snapshot.activeId}")
+        client.signalAfk(entering) { result -> runOnUiThread {
+            if (isDestroyed || ts !== client) return@runOnUiThread
+            afkPending = false
+            if (result.isSuccess) {
+                mutedSpeaker = entering
+                if (!entering) beforeAfk = null
+            } else {
+                // Fail closed: keep local audio muted until a successful unmute.
+                mutedSpeaker = true
+                Toast.makeText(this, "AFK-status ikke bekreftet. Prøv igjen.", Toast.LENGTH_LONG).show()
             }
-        }
-        if (target == null || target == snapshot.activeId) finish(Result.success(snapshot))
-        else client.switchChannel(target,::finish)
+            client.setLocalSilence(mutedSpeaker)
+            applyAudioSettings()
+            RadioService.session?.takeIf { it.client === client }?.let {
+                it.muted = mutedSpeaker
+                it.beforeAfk = beforeAfk
+            }
+            refreshMuteUi()
+            if (!client.connected()) lostConnection(client)
+        } }
     }
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val action = learnAction
@@ -317,9 +311,10 @@ class MainActivity : Activity() {
     private lateinit var muteButton: Button
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
-    private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", if (prefs.getBoolean("tx_low_level", false)) 3 else 0).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
+    private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 6).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
     private fun applyAudioSettings() {
         ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 24000))
+        ts?.setLocalSilence(mutedSpeaker)
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
@@ -332,7 +327,7 @@ class MainActivity : Activity() {
         levels.forEach { db ->
             group.addView(android.widget.RadioButton(this).apply {
                 id = View.generateViewId()
-                text = if (db == 0) "0 dB – standard" else "−$db dB"
+                text = if (db == 6) "−6 dB – standard" else if (db == 0) "0 dB" else "−$db dB"
                 isChecked = db == txAttenuationDb()
                 setOnClickListener {
                     prefs.edit().putInt("tx_attenuation_db", db).apply()
@@ -345,12 +340,12 @@ class MainActivity : Activity() {
         val label = text("Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s", 18f, navy)
         panel.addView(label)
         panel.addView(android.widget.SeekBar(this).apply {
-            max = 18
-            progress = ((prefs.getInt("tx_bitrate", 24000) - 12000) / 2000).coerceIn(0, 18)
+            max = 16
+            progress = ((prefs.getInt("tx_bitrate", 24000) - 16000) / 2000).coerceIn(0, 16)
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    val rate = 12000 + value * 2000
+                    val rate = 16000 + value * 2000
                     label.text = "Sendebitrate: ${rate/1000} kbit/s"
                     prefs.edit().putInt("tx_bitrate", rate).apply()
                     applyAudioSettings()
@@ -361,7 +356,7 @@ class MainActivity : Activity() {
                 }
             })
         })
-        panel.addView(text("12–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
+        panel.addView(text("16–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
         val scrolling = ScrollView(this).apply { addView(panel) }
         AlertDialog.Builder(this).setTitle("TX-lyd").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
@@ -501,7 +496,7 @@ class MainActivity : Activity() {
         if (ts !== client || reconnecting) return
         client.logUi("Detected connection loss; disabling radio")
         DiagnosticJournal.requestUpload(this)
-        restoreChannel = if (mutedSpeaker) latestSnapshot?.channels?.firstOrNull { it.name.equals("AFK",true) }?.id ?: latestSnapshot?.activeId else latestSnapshot?.activeId ?: restoreChannel
+        restoreChannel = if (mutedSpeaker) null else latestSnapshot?.activeId ?: restoreChannel
         afkPending = false
         reconnecting = true
         mumbleConnected = false
@@ -666,6 +661,7 @@ class MainActivity : Activity() {
                     if (restoreChannel == names.activeId) restoreChannel = null
                     renderTsSnapshot(names)
                     applyAudioSettings()
+                    if (mutedSpeaker) client.signalAfk(true) { result -> client.logUi("AFK reconnect confirmed=${result.isSuccess}") }
                     refreshHandler.removeCallbacks(speakerTick)
                     refreshHandler.post(speakerTick)
                     scheduleTsRefresh(client)
@@ -932,16 +928,6 @@ class MainActivity : Activity() {
         if (latestSnapshot == snapshot) return
         if (latestSnapshot?.activeId != snapshot.activeId) requestedChannelId = snapshot.activeId
         latestSnapshot = snapshot
-        if (mutedSpeaker && beforeAfk != null && !afkPending && !tsBusy) {
-            val afk = snapshot.channels.firstOrNull { it.name.trim().equals("AFK", true) && !it.decorative }?.id
-            if (afk != null && snapshot.activeId != null && snapshot.activeId != afk) {
-                ts?.logUi("AFK unexpected channel=${snapshot.activeId} expected=$afk; clearing stale AFK state")
-                beforeAfk = null
-                mutedSpeaker = false
-                ts?.setVolume(receiveGain())
-                refreshMuteUi()
-            }
-        }
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
         if (restoreChannel == null && !mutedSpeaker && active != null && !active.decorative &&
@@ -1181,8 +1167,7 @@ class MainActivity : Activity() {
             action?.startsWith("channel:") == true -> action.removePrefix("channel:").toIntOrNull()?.let(::selectTsChannel)
             action == "afk" || action == null && name in listOf("mute", "camera") && !long -> toggleRadioMute()
             action == "mute" -> {
-                stopHardwarePtt(); mutedSpeaker = !mutedSpeaker; applyAudioSettings(); refreshMuteUi()
-                ts?.logUi("Mute enabled=$mutedSpeaker")
+                toggleRadioMute()
             }
             action == "up" || action == null && name == "up" && !long -> browseChannel(-1)
             action == "down" || action == null && name == "down" && !long -> browseChannel(1)

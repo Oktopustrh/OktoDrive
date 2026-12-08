@@ -11,6 +11,23 @@ import android.os.IBinder
 import android.os.Build
 
 internal class RadioService : Service() {
+    private val volumeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastVolume: String? = null
+    private val volumeTick = object : Runnable {
+        override fun run() {
+            runCatching {
+                val am = getSystemService(android.media.AudioManager::class.java)
+                val music = android.media.AudioManager.STREAM_MUSIC
+                val call = android.media.AudioManager.STREAM_VOICE_CALL
+                val value = "music=${am.getStreamVolume(music)}/${am.getStreamMaxVolume(music)} call=${am.getStreamVolume(call)}/${am.getStreamMaxVolume(call)}"
+                if (value != lastVolume) {
+                    lastVolume = value
+                    DiagnosticJournal.write(this@RadioService, "VOLUME model=${Build.MODEL} android=${Build.VERSION.SDK_INT} $value")
+                }
+            }.onFailure { if (lastVolume != "error") { lastVolume = "error"; DiagnosticJournal.write(this@RadioService, "VOLUME read failed: ${it.javaClass.simpleName}") } }
+            volumeHandler.postDelayed(this, 500)
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -36,10 +53,13 @@ internal class RadioService : Service() {
             .setOngoing(true)
             .build())
         RemoteDiagnostics.start(this)
+        volumeHandler.removeCallbacks(volumeTick)
+        volumeHandler.post(volumeTick)
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        volumeHandler.removeCallbacks(volumeTick)
         val current = session
         session = null
         current?.client?.close()
