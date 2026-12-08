@@ -158,11 +158,11 @@ internal class TeamSpeakConnection(private val context: Context) {
     }
     fun serverUserCount(): Int? = if (fullRoster && connected()) directory.count() else null
     fun channelUserCount(): Int? = if (connected() && ownChannel != null) directory.count(ownChannel) else null
-    fun setAudioOptions(txGain: Float, noise: Boolean, echo: Boolean, bitrate: Int) {
-        audio?.let { it.txGain = txGain; it.noiseReduction = noise; it.echoCancellation = echo; it.bitrate = bitrate.coerceIn(12000, 48000) }
+    fun setAudioOptions(lowerTxLevel: Boolean, bitrate: Int) {
+        audio?.let { it.lowerTxLevel = lowerTxLevel; it.bitrate = bitrate.coerceIn(12000, 48000) }
     }
     fun setVolume(value: Float) { audio?.gain = value }
-    fun setAudioProcessing(rx: Boolean, tx: Boolean) { audio?.rxAgc = rx; audio?.txAgc = tx }
+    fun setReceiveAgc(enabled: Boolean) { audio?.rxAgc = enabled }
     fun isTransmitting(): Boolean = audio?.isTransmitting() == true
     private fun eventSnapshot(): Snapshot {
         updateWaitingRoom()

@@ -43,10 +43,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         return !isMuted(id)
     }
     @Volatile var rxAgc = true
-    @Volatile var txAgc = true
-    @Volatile var txGain = 1f
-    @Volatile var noiseReduction = true
-    @Volatile var echoCancellation = true
+    @Volatile var lowerTxLevel = false
     @Volatile var bitrate = 24000
     @Volatile private var playbackEpoch = 0
     private val removed = java.util.concurrent.ConcurrentLinkedQueue<Int>()
@@ -175,7 +172,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         var record: AudioRecord? = null
         try {
             // A single 20 ms software path avoids device-specific codec buffering and startup delay.
-            val software = SoftwareOpusEncoder(bitrate)
+            val sendBitrate = bitrate
+            val sendGain = if (lowerTxLevel) 0.7079458f else 1f // −3 dB in linear PCM.
+            val software = SoftwareOpusEncoder(sendBitrate)
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
@@ -193,7 +192,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
             record.startRecording()
-            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$bitrate gain=1.0")
+            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$sendBitrate gain=$sendGain")
             var levelFrames = 0
             val pcm = ByteArray(1920)
             while (running && talking && token == generation) {
@@ -205,10 +204,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 }
                 if (filled != pcm.size || !talking || token != generation) break
                 val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                var peak = 1
+                var peak = 0
                 var squares = 0.0
                 for (i in 0 until pcm.size step 2) {
-                    val sample = samples.getShort(i).toInt()
+                    val rawSample = samples.getShort(i).toInt()
+                    val sample = if (sendGain < 1f) (rawSample * sendGain).toInt() else rawSample
+                    if (sendGain < 1f) samples.putShort(i, sample.toShort())
                     peak = maxOf(peak, kotlin.math.abs(sample))
                     squares += sample.toDouble() * sample
                 }
