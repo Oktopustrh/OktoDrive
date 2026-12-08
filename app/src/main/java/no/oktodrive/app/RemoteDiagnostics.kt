@@ -111,7 +111,7 @@ internal object RemoteDiagnostics {
         val session = RadioService.session
         val settings = c.getSharedPreferences("server_settings", Context.MODE_PRIVATE)
         val client = session?.client
-        DiagnosticJournal.write(c, "HEARTBEAT device=${device(c)} manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} connected=${client?.connected() == true} channel=${session?.snapshot?.activeId} rxGain=${settings.getInt("rx_gain",100)} rxAgc=${settings.getBoolean("rx_agc",true)} txAgc=${settings.getBoolean("tx_agc",true)} pendingBytes=${active(c).length()+staged(c).length()}")
+        DiagnosticJournal.write(c, "HEARTBEAT device=${device(c)} manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} connected=${client?.connected() == true} channel=${session?.snapshot?.activeId} rxGain=${settings.getInt("rx_gain",100)} rxAgc=${settings.getBoolean("rx_agc",true)} txLowerLevel=${settings.getBoolean("tx_low_level",false)} pendingBytes=${active(c).length()+staged(c).length()}")
         DiagnosticJournal.requestUpload(c)
     }
     fun request(context: Context) {

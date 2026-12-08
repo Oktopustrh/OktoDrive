@@ -318,10 +318,19 @@ class MainActivity : Activity() {
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
     private fun applyAudioSettings() {
-        ts?.setAudioOptions(prefs.getInt("tx_gain", 100) / 100f, prefs.getBoolean("noise_reduction", true), prefs.getBoolean("echo_cancellation", true), prefs.getInt("tx_bitrate", 24000))
+        ts?.setAudioOptions(prefs.getBoolean("tx_low_level", false), prefs.getInt("tx_bitrate", 24000))
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
-        ts?.setAudioProcessing(prefs.getBoolean("rx_agc", true), prefs.getBoolean("tx_agc", true))
+        ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
+    }
+    private fun showTxLevel() {
+        AlertDialog.Builder(this).setTitle("Mikrofonnivå fra neste PTT")
+            .setSingleChoiceItems(arrayOf("Standard", "Lavere (−3 dB)"), if (prefs.getBoolean("tx_low_level", false)) 1 else 0) { dialog, choice ->
+                prefs.edit().putBoolean("tx_low_level", choice == 1).apply()
+                applyAudioSettings()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Lukk", null).show()
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -345,20 +354,10 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
             })
         })
-        for ((key, label) in listOf("rx_agc" to "Automatisk mottaksnivå (RX)", "tx_agc" to "Mikrofon AGC (TX) – neste PTT", "noise_reduction" to "Støyreduksjon – neste PTT", "echo_cancellation" to "Ekko / romklangfilter – neste PTT")) {
-            panel.addView(android.widget.CheckBox(this).apply {
-                text = label; isChecked = prefs.getBoolean(key, true)
-                setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply(); applyAudioSettings() }
-            })
-        }
-        panel.addView(text("Mikrofonnivå (0–200 %)", 18f, navy))
-        panel.addView(android.widget.SeekBar(this).apply {
-            max = 200; progress = prefs.getInt("tx_gain", 100)
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) { prefs.edit().putInt("tx_gain", value).apply(); applyAudioSettings() } }
-                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
-                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-            })
+        panel.addView(android.widget.CheckBox(this).apply {
+            text = "Automatisk mottaksnivå (RX)"
+            isChecked = prefs.getBoolean("rx_agc", true)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("rx_agc", checked).apply(); applyAudioSettings() }
         })
         panel.addView(Button(this).apply { text = "Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s"; isAllCaps = false
             setOnClickListener { val rates = intArrayOf(12000,16000,24000,32000,48000)
@@ -366,8 +365,6 @@ class MainActivity : Activity() {
                     .setItems(rates.map { "$it bit/s" }.toTypedArray()) { _, i -> prefs.edit().putInt("tx_bitrate", rates[i]).apply(); applyAudioSettings(); text = "Sendebitrate: ${rates[i]/1000} kbit/s" }.show()
             }
         })
-        panel.addView(text("Standard 24 kbit/s. Automatisk bitrate er ikke aktivert uten pålitelige målinger av forbindelsen.", 14f, muted))
-        panel.addView(Button(this).apply { text = "Lydruting / Bluetooth-mikrofon"; setOnClickListener { showBluetooth() } })
         val scrolling = ScrollView(this).apply { addView(panel) }
         AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
@@ -573,7 +570,7 @@ class MainActivity : Activity() {
 
     private fun startTeamSpeak(host: String, port: Int, name: String, password: String, resumeChannel: Int? = null) {
         if (connecting) return
-        DiagnosticJournal.write(this, "LOGIN_REQUEST model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} rxGain=${receiveGain()} rxAgc=${prefs.getBoolean("rx_agc",true)} txAgc=${prefs.getBoolean("tx_agc",true)} reconnect=$reconnecting")
+        DiagnosticJournal.write(this, "LOGIN_REQUEST model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} rxGain=${receiveGain()} rxAgc=${prefs.getBoolean("rx_agc",true)} txLowerLevel=${prefs.getBoolean("tx_low_level",false)} reconnect=$reconnecting")
         DiagnosticJournal.requestUpload(this)
         if (!reconnecting && host.lowercase().trimEnd('.') !in setOf("ts.veiensvenner.no", "veiensvenner.no")) {
             Toast.makeText(this, "Ekstern server: $host. Teknisk diagnostikk inkluderer serveradresse, port og appversjon.", Toast.LENGTH_LONG).show()
@@ -1241,7 +1238,6 @@ class MainActivity : Activity() {
             item(body,"Enhetsprofil") { chooseScreenMode(false, updateScreen) }
             item(body,"Programmer / endre / slett knapp") { configureButtons() }
             item(body,"Knappediagnostikk") { captureRadioButtons() }
-            item(body,"Bluetooth-mikrofon") { showBluetooth() }
         }
         category("Skjermoppsett") { body ->
             item(body,"Enhetstype / radiovisning") { chooseScreenMode(false, updateScreen) }
@@ -1254,7 +1250,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Skjermlysstyrke").setView(bar).setPositiveButton("Lagre") { _, _ -> prefs.edit().putInt("brightness",bar.progress.coerceAtLeast(5)).apply(); applyScreenSettings() }.setNeutralButton("Automatisk") { _, _ -> prefs.edit().remove("brightness").apply(); applyScreenSettings() }.show()
             }
         }
-        category("Lydinnstillinger") { body -> item(body,"RX / TX / AGC / filtre / bitrate") { showReceiveVolume() }; item(body,"Lydruting") { showBluetooth() } }
+        category("Lydinnstillinger") { body -> item(body,"Volum og sendebitrate") { showReceiveVolume() }; item(body,"Mikrofonnivå (TX)") { showTxLevel() }; item(body,"Lydruting") { showBluetooth() } }
         category("Logg og diagnostikk") { body ->
             val status = text(RemoteDiagnostics.status(this), 14f, muted); body.addView(status)
             item(body,"Oppdater loggstatus") { status.text = RemoteDiagnostics.status(this) }
@@ -1344,7 +1340,18 @@ class MainActivity : Activity() {
             attrs.recycle()
             setOnClickListener { showSettings(updateScreenMode) }
         }
-        header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
+        val txShortcut = Button(this).apply {
+            text = "TX-lyd"
+            isAllCaps = false
+            minHeight = dp(48)
+            setOnClickListener { showTxLevel() }
+        }
+        header.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
+            addView(txShortcut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+        })
         root.addView(header)
         val headerGap = spacer(14)
         root.addView(headerGap)
@@ -1519,6 +1526,7 @@ class MainActivity : Activity() {
                 prefs.getString("device_profile", "") == "handheld" ||
                     resources.configuration.screenWidthDp in 1..320
                 )
+            txShortcut.visibility = if (compact && !narrowRadio) View.VISIBLE else View.GONE
             val title = titleBlock.getChildAt(0) as TextView
             title.textSize = if (narrowRadio) 16f else 23f
             title.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
