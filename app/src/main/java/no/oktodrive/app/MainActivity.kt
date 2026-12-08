@@ -750,6 +750,7 @@ class MainActivity : Activity() {
                 ) "SNAKKER NÅ" else "SISTE TALER"
             }
             if (::speakerText.isInitialized && speakerText.text.toString() != label) speakerText.text = label
+            refreshTouchPresets()
             refreshHandler.postDelayed(this, 250)
         }
     }
@@ -1080,6 +1081,18 @@ class MainActivity : Activity() {
     private lateinit var channelCountText: TextView
     private lateinit var speakerCaption: TextView
     private val favoriteHints = mutableListOf<TextView>()
+    private val touchPresets = mutableListOf<Button>()
+    private fun refreshTouchPresets() {
+        touchPresets.forEachIndexed { index, button ->
+            val slot = index + 1
+            val action = if (slot == 4) "mute" else "f$slot"
+            val programmed = prefs.getString("button_${action}_short", null)
+            val label = when (programmed) { "mute" -> "Mute"; "up" -> "Opp"; "down" -> "Ned"; else -> hintLabel(slot) }
+            val caption = if (prefs.getBoolean("show_hints", true)) "$label\nP$slot" else "P$slot"
+            if (button.text.toString() != caption) button.text = caption
+            button.isEnabled = mumbleConnected && !afkPending && ts?.connected() == true && (!mutedSpeaker || programmed in listOf("afk", "mute") || slot == 4 && programmed == null)
+        }
+    }
     private var audioRoute: AudioRouteController? = null
     private fun hintLabel(slot: Int): String {
         val action = if (slot == 4) "mute" else "f$slot"
@@ -1473,6 +1486,26 @@ class MainActivity : Activity() {
         channelCard.addView(Button(this).apply { text = "Velg kanal"; navButtons.add(this); isEnabled = false; setOnClickListener { showChannelPicker() } }.also { layoutDetails.add(it) })
         channelCard.addView(spacer(14).also { layoutDetails.add(it) })
 
+        val touchPresetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            for (slot in 1..4) {
+                val action = if (slot == 4) "mute" else "f$slot"
+                val button = Button(this@MainActivity).apply {
+                    text = "P$slot"
+                    textSize = 12f
+                    isAllCaps = false
+                    isEnabled = false
+                    maxLines = 2
+                    setPadding(dp(2), 0, dp(2), 0)
+                    setOnClickListener { if (ts?.isTransmitting() != true) performProgrammedAction(action) }
+                    setOnLongClickListener { if (ts?.isTransmitting() != true) programAction(action); true }
+                }
+                touchPresets.add(button)
+                addView(button, LinearLayout.LayoutParams(0, dp(56), 1f))
+            }
+        }
+        channelCard.addView(touchPresetRow)
         channelCard.addView(
             Button(this).apply {
                 pttButton = this
@@ -1541,11 +1574,18 @@ class MainActivity : Activity() {
         screenFrame.addView(labels, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), Gravity.BOTTOM).apply { leftMargin = dp(12); rightMargin = dp(12) })
 
         updateScreenMode = {
-            val compact = radioLayout()
+            val profile = prefs.getString("device_profile", "")
+            val mobile = profile == "mobile"
+            val touchProfile = mobile || profile == "handheld"
+            val compact = radioLayout() || mobile
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
+            if (mobile) { pttButton.visibility = View.VISIBLE; pttButton.minHeight = dp(100) } else pttButton.minHeight = dp(82)
+            touchPresetRow.visibility = if (touchProfile) View.VISIBLE else View.GONE
+            labels.visibility = if (touchProfile) View.GONE else View.VISIBLE
+            refreshTouchPresets()
             titleBlock.visibility = View.VISIBLE
             val narrowRadio = compact && (
-                prefs.getString("device_profile", "") == "handheld" ||
+                touchProfile ||
                     resources.configuration.screenWidthDp in 1..320
                 )
             txShortcut.visibility = if (compact && !narrowRadio) View.VISIBLE else View.GONE
