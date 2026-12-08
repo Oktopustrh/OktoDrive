@@ -317,20 +317,52 @@ class MainActivity : Activity() {
     private lateinit var muteButton: Button
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
+    private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", if (prefs.getBoolean("tx_low_level", false)) 3 else 0).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
     private fun applyAudioSettings() {
-        ts?.setAudioOptions(prefs.getBoolean("tx_low_level", false), prefs.getInt("tx_bitrate", 24000))
+        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 24000))
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
     }
     private fun showTxLevel() {
-        AlertDialog.Builder(this).setTitle("Mikrofonnivå fra neste PTT")
-            .setSingleChoiceItems(arrayOf("Standard", "Lavere (−3 dB)"), if (prefs.getBoolean("tx_low_level", false)) 1 else 0) { dialog, choice ->
-                prefs.edit().putBoolean("tx_low_level", choice == 1).apply()
-                applyAudioSettings()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Lukk", null).show()
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        val levels = listOf(0, 3, 6, 9)
+        panel.addView(text("Mikrofondemping", 18f, navy))
+        val group = android.widget.RadioGroup(this)
+        levels.forEach { db ->
+            group.addView(android.widget.RadioButton(this).apply {
+                id = View.generateViewId()
+                text = if (db == 0) "0 dB – standard" else "−$db dB"
+                isChecked = db == txAttenuationDb()
+                setOnClickListener {
+                    prefs.edit().putInt("tx_attenuation_db", db).apply()
+                    applyAudioSettings()
+                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=$db bitrate=${prefs.getInt("tx_bitrate", 24000)}")
+                }
+            })
+        }
+        panel.addView(group)
+        val label = text("Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s", 18f, navy)
+        panel.addView(label)
+        panel.addView(android.widget.SeekBar(this).apply {
+            max = 18
+            progress = ((prefs.getInt("tx_bitrate", 24000) - 12000) / 2000).coerceIn(0, 18)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val rate = 12000 + value * 2000
+                    label.text = "Sendebitrate: ${rate/1000} kbit/s"
+                    prefs.edit().putInt("tx_bitrate", rate).apply()
+                    applyAudioSettings()
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {
+                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=${txAttenuationDb()} bitrate=${prefs.getInt("tx_bitrate", 24000)}")
+                }
+            })
+        })
+        panel.addView(text("12–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
+        AlertDialog.Builder(this).setTitle("TX-lyd").setView(panel).setPositiveButton("Lukk", null).show()
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -358,12 +390,6 @@ class MainActivity : Activity() {
             text = "Automatisk mottaksnivå (RX)"
             isChecked = prefs.getBoolean("rx_agc", true)
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("rx_agc", checked).apply(); applyAudioSettings() }
-        })
-        panel.addView(Button(this).apply { text = "Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s"; isAllCaps = false
-            setOnClickListener { val rates = intArrayOf(12000,16000,24000,32000,48000)
-                AlertDialog.Builder(this@MainActivity).setTitle("Bitrate fra neste PTT")
-                    .setItems(rates.map { "$it bit/s" }.toTypedArray()) { _, i -> prefs.edit().putInt("tx_bitrate", rates[i]).apply(); applyAudioSettings(); text = "Sendebitrate: ${rates[i]/1000} kbit/s" }.show()
-            }
         })
         val scrolling = ScrollView(this).apply { addView(panel) }
         AlertDialog.Builder(this).setTitle("Lydinnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
@@ -905,6 +931,16 @@ class MainActivity : Activity() {
         if (latestSnapshot == snapshot) return
         if (latestSnapshot?.activeId != snapshot.activeId) requestedChannelId = snapshot.activeId
         latestSnapshot = snapshot
+        if (mutedSpeaker && beforeAfk != null && !afkPending && !tsBusy) {
+            val afk = snapshot.channels.firstOrNull { it.name.trim().equals("AFK", true) && !it.decorative }?.id
+            if (afk != null && snapshot.activeId != null && snapshot.activeId != afk) {
+                ts?.logUi("AFK unexpected channel=${snapshot.activeId} expected=$afk; clearing stale AFK state")
+                beforeAfk = null
+                mutedSpeaker = false
+                ts?.setVolume(receiveGain())
+                refreshMuteUi()
+            }
+        }
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
         if (restoreChannel == null && !mutedSpeaker && active != null && !active.decorative &&
@@ -921,7 +957,7 @@ class MainActivity : Activity() {
                 minHeight = dp(48)
                 setOnClickListener {
                     val client = ts ?: return@setOnClickListener
-                    if (tsBusy || channel.id == snapshot.activeId) return@setOnClickListener
+                    if (tsBusy || mutedSpeaker || afkPending || channel.id == snapshot.activeId) return@setOnClickListener
                     tsBusy = true
                     client.switchChannel(channel.id) { result ->
                         runOnUiThread {

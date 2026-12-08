@@ -43,7 +43,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         return !isMuted(id)
     }
     @Volatile var rxAgc = true
-    @Volatile var lowerTxLevel = false
+    @Volatile var txAttenuationDb = 0
     @Volatile var bitrate = 24000
     @Volatile private var playbackEpoch = 0
     private val removed = java.util.concurrent.ConcurrentLinkedQueue<Int>()
@@ -173,7 +173,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         try {
             // A single 20 ms software path avoids device-specific codec buffering and startup delay.
             val sendBitrate = bitrate
-            val sendGain = if (lowerTxLevel) 0.7079458f else 1f // −3 dB in linear PCM.
+            val sendAttenuationDb = txAttenuationDb.coerceIn(0, 9)
+            val sendGain = Math.pow(10.0, -sendAttenuationDb / 20.0).toFloat()
             val software = SoftwareOpusEncoder(sendBitrate)
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
@@ -192,7 +193,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
             record.startRecording()
-            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$sendBitrate gain=$sendGain")
+            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$sendBitrate attenuationDb=$sendAttenuationDb gain=$sendGain")
             var levelFrames = 0
             val pcm = ByteArray(1920)
             while (running && talking && token == generation) {
