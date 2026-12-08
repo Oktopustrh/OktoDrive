@@ -35,8 +35,7 @@ jobs:
           fi
           "$sdk/aapt" dump badging app/build/outputs/apk/release/app-release.apk > /tmp/pilot-badging
           cat /tmp/pilot-badging
-          grep -F "versionCode:'1049'" /tmp/pilot-badging >/dev/null
-          grep -F "versionName:'0.3.19'" /tmp/pilot-badging >/dev/null
+          python3 -c "import re; from pathlib import Path; s=Path('/tmp/pilot-badging').read_text(); assert re.search(r'versionCode=.1049.',s), repr(s[:250]); assert re.search(r'versionName=.0\\.3\\.19.',s), repr(s[:250])"
           "$sdk/apksigner" verify --min-sdk-version 24 app/build/outputs/apk/release/app-release.apk
           export GITHUB_SHA=42cded8d602ca5e4d73a701cfef4c6d7ad0ac265
           python3 tools/publish_ts.py
