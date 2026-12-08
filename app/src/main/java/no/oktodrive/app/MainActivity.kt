@@ -362,7 +362,8 @@ class MainActivity : Activity() {
             })
         })
         panel.addView(text("12–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
-        AlertDialog.Builder(this).setTitle("TX-lyd").setView(panel).setPositiveButton("Lukk", null).show()
+        val scrolling = ScrollView(this).apply { addView(panel) }
+        AlertDialog.Builder(this).setTitle("TX-lyd").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
