@@ -172,7 +172,43 @@ class MainActivity : Activity() {
             if (!client.connected()) lostConnection(client)
         } }
     }
+    private data class ReportedVolume(val current: Int, val min: Int?, val max: Int) {
+        override fun toString() = "$current (min=${min ?: "ukjent"}, max=$max)"
+    }
+
+    private val volumeLogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastReportedVolume: Pair<ReportedVolume, ReportedVolume>? = null
+    private val volumeLogPoll = object : Runnable {
+        override fun run() {
+            val audio = getSystemService(AudioManager::class.java)
+            if (audio != null) {
+                fun read(stream: Int) = ReportedVolume(
+                    audio.getStreamVolume(stream),
+                    if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else null,
+                    audio.getStreamMaxVolume(stream)
+                )
+                val levels = read(AudioManager.STREAM_MUSIC) to read(AudioManager.STREAM_VOICE_CALL)
+                val previous = lastReportedVolume
+                if (levels != previous) {
+                    lastReportedVolume = levels
+                    DiagnosticJournal.write(this@MainActivity,
+                        "RX_VOLUME event=${if (previous == null) "startup" else "changed"} " +
+                            "model=${Build.MODEL} media=${levels.first} voiceCall=${levels.second}")
+                }
+            }
+            volumeLogHandler.postDelayed(this, 1000L)
+        }
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.repeatCount == 0 && event.keyCode in listOf(
+                android.view.KeyEvent.KEYCODE_VOLUME_UP,
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN,
+                android.view.KeyEvent.KEYCODE_VOLUME_MUTE
+            )) {
+            DiagnosticJournal.write(this,
+                "RX_VOLUME event=key model=${Build.MODEL} key=${event.keyCode} action=${event.action}")
+        }
         val action = learnAction
         if (action != null) {
             if (event.keyCode in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER, android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) return super.dispatchKeyEvent(event)
@@ -463,6 +499,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        volumeLogHandler.removeCallbacks(volumeLogPoll)
         refreshHandler.removeCallbacksAndMessages(null)
         val client = ts
         RadioService.session?.takeIf { it.client === client }?.let {
@@ -1384,6 +1421,7 @@ class MainActivity : Activity() {
         applyPilotTxDefaultsOnce()
         volumeControlStream = AudioManager.STREAM_MUSIC
         RemoteDiagnostics.start(this)
+        volumeLogHandler.post(volumeLogPoll)
         DiagnosticJournal.installCrashHandler(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} build=${BuildConfig.VERSION_CODE}")
         DiagnosticJournal.requestUpload(this)
