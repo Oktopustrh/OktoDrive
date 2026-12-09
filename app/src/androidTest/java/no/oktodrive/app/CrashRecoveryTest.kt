@@ -11,7 +11,10 @@ import org.junit.runner.RunWith
 class CrashRecoveryTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private fun prepare() {
-        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
+        // No enrollment credential exists in CI, so flush cannot send to a real collector.
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", true).remove("token").commit()
+        // Fill the ordinary queue: the recovered crash must use its reserved durable space.
+        java.io.File(context.noBackupFilesDir, "remote-active.log").writeText("x".repeat(2_000_000))
         DiagnosticJournal.installCrashHandler(context)
         // Suppress the runner's own handler on this background thread: exercise the real app handler.
     }
@@ -42,7 +45,10 @@ class CrashRecoveryTest {
         var report: String
         do {
             report = DiagnosticJournal.read(context)
-            if (required.all { report.contains(it) }) return
+            if (required.all { report.contains(it) }) {
+                val queue = java.io.File(context.noBackupFilesDir, "remote-active.log").readText().takeLast(128000)
+                if (required.all { queue.contains(it) }) return
+            }
             android.os.SystemClock.sleep(100)
         } while (android.os.SystemClock.elapsedRealtime() < deadline)
         fail("Missing recovered report: ${required.joinToString()}; journal=$report")
