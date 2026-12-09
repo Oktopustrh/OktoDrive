@@ -87,7 +87,7 @@ class MainActivity : Activity() {
         e.putInt("ts_button_${action}_code",key.keyCode).putInt("ts_button_${action}_scan",key.scanCode).apply()
     }
     private var pttNeedsRelease = false
-    private lateinit var silenceTestButton: Button
+    private var silenceTestButton: Button? = null
     private var silenceTestHeld = false
     private val silenceTestTimeout = Runnable { stopSilenceTest() }
 
@@ -95,9 +95,11 @@ class MainActivity : Activity() {
         if (!silenceTestHeld) return
         silenceTestHeld = false
         ts?.releasePtt()
-        silenceTestButton.removeCallbacks(silenceTestTimeout)
-        silenceTestButton.text = "TEST – DIGITAL STILLHET"
-        silenceTestButton.parent?.requestDisallowInterceptTouchEvent(false)
+        silenceTestButton?.apply {
+            removeCallbacks(silenceTestTimeout)
+            text = "TEST – DIGITAL STILLHET"
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
     }
     private fun stopHardwarePtt(requireRelease: Boolean = true) {
         if (requireRelease && (hardwareStates["ptt"]?.isHeld() == true || (!silenceTestHeld && ts?.isTransmitting() == true))) pttNeedsRelease = true
@@ -129,9 +131,7 @@ class MainActivity : Activity() {
         if (::muteButton.isInitialized) muteButton.text = if (afkPending) "BYTTER KANAL …" else if (mutedSpeaker) "UNMUTE – TILBAKE" else "MUTE – AFK"
         if (::muteButton.isInitialized) muteButton.isEnabled = mumbleConnected && !afkPending
         if (::pttButton.isInitialized) pttButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
-        if (::silenceTestButton.isInitialized) {
-            silenceTestButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
-        }
+        silenceTestButton?.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
         navButtons.forEach { it.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending }
     }
     private fun toggleRadioMute() {
@@ -327,11 +327,11 @@ class MainActivity : Activity() {
     private lateinit var muteButton: Button
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
-    private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 6).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
-    private fun txUseMic() = prefs.getBoolean("tx_use_mic", false)
-    private fun txSpeexDb() = prefs.getInt("tx_speex_db", 0).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
+    private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 0).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
+    private fun txUseMic() = prefs.getBoolean("tx_use_mic", true)
+    private fun txSpeexDb() = prefs.getInt("tx_speex_db", -10).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
     private fun applyAudioSettings() {
-        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 24000), txUseMic(), txSpeexDb())
+        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 48000), txUseMic(), txSpeexDb())
         ts?.setLocalSilence(mutedSpeaker)
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
@@ -352,11 +352,11 @@ class MainActivity : Activity() {
                 }
             })
         }
-        choices("Opptakskilde", listOf("Voice Recognition (standard)" to 0, "MIC" to 1), if (txUseMic()) 1 else 0) {
+        choices("Opptakskilde", listOf("Voice Recognition" to 0, "MIC (standard)" to 1), if (txUseMic()) 1 else 0) {
             prefs.edit().putBoolean("tx_use_mic", it == 1).apply()
             applyAudioSettings()
         }
-        choices("Speex-støydemping", listOf("Av" to 0, "Lav" to -10, "Middels" to -20, "Høy" to -30), txSpeexDb()) {
+        choices("Speex-støydemping", listOf("Av" to 0, "Lav (standard)" to -10, "Middels" to -20, "Høy" to -30), txSpeexDb()) {
             prefs.edit().putInt("tx_speex_db", it).apply()
             applyAudioSettings()
         }
@@ -366,21 +366,21 @@ class MainActivity : Activity() {
         levels.forEach { db ->
             group.addView(android.widget.RadioButton(this).apply {
                 id = View.generateViewId()
-                text = if (db == 6) "−6 dB – standard" else if (db == 0) "0 dB" else "−$db dB"
+                text = if (db == 0) "0 dB – standard" else "−$db dB"
                 isChecked = db == txAttenuationDb()
                 setOnClickListener {
                     prefs.edit().putInt("tx_attenuation_db", db).apply()
                     applyAudioSettings()
-                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=$db bitrate=${prefs.getInt("tx_bitrate", 24000)}")
+                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=$db bitrate=${prefs.getInt("tx_bitrate", 48000)}")
                 }
             })
         }
         panel.addView(group)
-        val label = text("Sendebitrate: ${prefs.getInt("tx_bitrate", 24000)/1000} kbit/s", 18f, navy)
+        val label = text("Sendebitrate: ${prefs.getInt("tx_bitrate", 48000)/1000} kbit/s", 18f, navy)
         panel.addView(label)
         panel.addView(android.widget.SeekBar(this).apply {
             max = 16
-            progress = ((prefs.getInt("tx_bitrate", 24000) - 16000) / 2000).coerceIn(0, 16)
+            progress = ((prefs.getInt("tx_bitrate", 48000) - 16000) / 2000).coerceIn(0, 16)
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
                     if (!fromUser) return
@@ -391,13 +391,42 @@ class MainActivity : Activity() {
                 }
                 override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {
-                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=${txAttenuationDb()} bitrate=${prefs.getInt("tx_bitrate", 24000)}")
+                    DiagnosticJournal.write(this@MainActivity, "TX settings attenuationDb=${txAttenuationDb()} bitrate=${prefs.getInt("tx_bitrate", 48000)}")
                 }
             })
         })
         panel.addView(text("16–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
+        val testButton = Button(this).apply {
+            text = "TEST – DIGITAL STILLHET"
+            isEnabled = ts?.connected() == true && !mutedSpeaker && !afkPending
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        if (!silenceTestHeld && ts?.connected() == true && !tsBusy &&
+                            !mutedSpeaker && !afkPending && ts?.pressSilenceTest() == true) {
+                            silenceTestHeld = true
+                            text = "SENDER STILLHET – SLIPP FOR Å STOPPE"
+                            parent.requestDisallowInterceptTouchEvent(true)
+                            postDelayed(silenceTestTimeout, 10_000L)
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL,
+                    android.view.MotionEvent.ACTION_POINTER_UP -> stopSilenceTest()
+                }
+                true
+            }
+        }
+        silenceTestButton = testButton
+        panel.addView(testButton)
+
         val scrolling = ScrollView(this).apply { addView(panel) }
-        AlertDialog.Builder(this).setTitle("Mikrofoninnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
+        val dialog = AlertDialog.Builder(this).setTitle("Mikrofoninnstillinger").setView(scrolling).setPositiveButton("Lukk", null).create()
+        dialog.setOnDismissListener {
+            stopSilenceTest()
+            if (silenceTestButton === testButton) silenceTestButton = null
+        }
+        dialog.show()
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -475,9 +504,7 @@ class MainActivity : Activity() {
     private fun setRadioEnabled(enabled: Boolean) {
         updateConnectionBadge(enabled)
         pttButton.isEnabled = enabled && !mutedSpeaker && !afkPending
-        if (::silenceTestButton.isInitialized) {
-            silenceTestButton.isEnabled = enabled && !mutedSpeaker && !afkPending
-        }
+        silenceTestButton?.isEnabled = enabled && !mutedSpeaker && !afkPending
         navButtons.forEach { it.isEnabled = enabled && !mutedSpeaker && !afkPending }
         if (::muteButton.isInitialized) muteButton.isEnabled = enabled && !afkPending
     }
@@ -1341,8 +1368,20 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    private fun applyPilotTxDefaultsOnce() {
+        if (prefs.getBoolean("pilot_tx_defaults_1054_applied", false)) return
+        prefs.edit()
+            .putBoolean("tx_use_mic", true)
+            .putInt("tx_speex_db", -10)
+            .putInt("tx_attenuation_db", 0)
+            .putInt("tx_bitrate", 48000)
+            .putBoolean("pilot_tx_defaults_1054_applied", true)
+            .apply()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyPilotTxDefaultsOnce()
         volumeControlStream = AudioManager.STREAM_MUSIC
         RemoteDiagnostics.start(this)
         DiagnosticJournal.installCrashHandler(this)
@@ -1605,29 +1644,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-
-        silenceTestButton = Button(this).apply {
-            text = "TEST – DIGITAL STILLHET"
-            isEnabled = false
-            setOnTouchListener { _, event ->
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        if (!silenceTestHeld && ts?.connected() == true && !tsBusy &&
-                            !mutedSpeaker && !afkPending && ts?.pressSilenceTest() == true) {
-                            silenceTestHeld = true
-                            text = "SENDER STILLHET – SLIPP FOR Å STOPPE"
-                            parent.requestDisallowInterceptTouchEvent(true)
-                            postDelayed(silenceTestTimeout, 10_000L)
-                        }
-                    }
-                    android.view.MotionEvent.ACTION_UP,
-                    android.view.MotionEvent.ACTION_CANCEL,
-                    android.view.MotionEvent.ACTION_POINTER_UP -> stopSilenceTest()
-                }
-                true
-            }
-        }
-        channelCard.addView(silenceTestButton)
 
         channelCard.addView(Button(this).apply {
             muteButton = this
