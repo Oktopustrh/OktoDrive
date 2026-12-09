@@ -61,4 +61,21 @@ class VoiceMixerTest {
         assertTrue(m.render(500,1f,false).all { it==0.toShort() })
         assertEquals(0,m.activeSpeakers)
     }
+    @Test fun firstFramesAfterTwoMinutesMatchAFreshDecoderWithoutOneSecondWarmup() {
+        val existing = VoiceMixer()
+        existing.offer(1, 65534, 1, tone(encoder(), 440.0, 0), 0)
+        existing.render(40, 1f, false)
+        existing.render(2000, 1f, false)
+        val fresh = VoiceMixer()
+        val e = encoder()
+        for (i in 0..8) {
+            val time = 120000L + i * 20
+            val bytes = tone(e, 970.0, i)
+            existing.offer(1, i, 1, bytes, time)
+            fresh.offer(1, i, 1, bytes, time)
+            assertArrayEquals(fresh.render(time, 1f, false), existing.render(time, 1f, false))
+        }
+        assertEquals(1, existing.activeSpeakers)
+    }
+
 }

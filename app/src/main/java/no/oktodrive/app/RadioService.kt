@@ -13,9 +13,16 @@ import android.os.Build
 internal class RadioService : Service() {
     private val volumeHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var lastVolume: String? = null
+    private lateinit var powerProtection: RadioPowerProtection
+    override fun onCreate() {
+        super.onCreate()
+        powerProtection = RadioPowerProtection(this) { DiagnosticJournal.write(this, it) }
+    }
     private val volumeTick = object : Runnable {
         override fun run() {
             runCatching {
+                powerProtection.update(session?.client?.connected() == true,
+                    getSharedPreferences("server_settings", Context.MODE_PRIVATE).getBoolean("radio_idle_protection", true))
                 val am = getSystemService(android.media.AudioManager::class.java)
                 val music = android.media.AudioManager.STREAM_MUSIC
                 val call = android.media.AudioManager.STREAM_VOICE_CALL
@@ -61,6 +68,7 @@ internal class RadioService : Service() {
 
     override fun onDestroy() {
         volumeHandler.removeCallbacks(volumeTick)
+        powerProtection.close()
         val current = session
         session = null
         current?.client?.close()

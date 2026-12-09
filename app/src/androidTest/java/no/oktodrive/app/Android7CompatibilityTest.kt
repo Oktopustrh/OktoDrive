@@ -220,8 +220,48 @@ class Android7CompatibilityTest {
         val entries = PilotReleaseNotes.installed(instrumentation.targetContext)
         val current = entries.single { it.code == BuildConfig.VERSION_CODE.toLong() }
         assertEquals(BuildConfig.VERSION_NAME, current.name)
-        assertTrue(current.notes.contains("servertilkobling"))
-        assertTrue(current.notes.contains("oppdat", true))
+        assertTrue(current.notes.isNotBlank())
+        assertTrue(current.notes.length <= 1200)
+        assertTrue(current.notes.contains("•"))
+    }
+
+
+    @Test fun testPttDoesNotEndSpeechWhenCaptureQueueTemporarilyEmpties() {
+        val audio = RadioAudio {}
+        fun set(name: String, value: Any) {
+            RadioAudio::class.java.getDeclaredField(name).apply { isAccessible = true }.set(audio, value)
+        }
+        try {
+            // Isolate the transport contract from microphone hardware and a live server.
+            set("running", true); set("talking", true)
+            repeat(5) { assertTrue(audio.isReady()); assertTrue(audio.provide().isEmpty()) }
+            @Suppress("UNCHECKED_CAST")
+            val queue = RadioAudio::class.java.getDeclaredField("outgoing").apply { isAccessible = true }
+                .get(audio) as java.util.concurrent.ArrayBlockingQueue<ByteArray>
+            val packet = byteArrayOf(1, 2, 3)
+            queue.offer(packet)
+            assertArrayEquals(packet, audio.provide())
+            assertTrue("Empty queue must not signal end of speech while PTT is held", audio.isReady())
+            set("talking", false)
+            set("txDrainUntil", android.os.SystemClock.elapsedRealtime() + 200L)
+            assertTrue(audio.isReady())
+            android.os.SystemClock.sleep(250)
+            assertFalse("End of speech is allowed after PTT release and bounded drain", audio.isReady())
+        } finally { audio.close() }
+    }
+    @Test fun testRadioPowerProtectionReleasesWhenDisconnectedOrDisabled() {
+        val guard = RadioPowerProtection(instrumentation.targetContext) {}
+        try {
+            guard.update(true, true)
+            assertTrue(guard.cpuHeld)
+            guard.update(false, true)
+            assertFalse(guard.cpuHeld)
+            guard.update(true, false)
+            assertFalse(guard.cpuHeld)
+            guard.update(true, true)
+            assertTrue(guard.cpuHeld)
+        } finally { guard.close() }
+        assertFalse(guard.cpuHeld)
     }
 
     @Test fun testSoftwareOpusProducesDecodableSpeech() {

@@ -106,7 +106,7 @@ jobs:
             adb shell pm grant no.oktodrive.ts android.permission.RECORD_AUDIO
             adb shell am instrument -w -e class no.oktodrive.app.Android7CompatibilityTest no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/android7-test-results.txt"
             adb logcat -d -s OktoDriveTlsTest:I '*:S'
-            grep -q 'OK (8 tests)' "$RUNNER_TEMP/android7-test-results.txt"
+            grep -q 'OK (10 tests)' "$RUNNER_TEMP/android7-test-results.txt"
             adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#triggerJavaCrash no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/crash-java-trigger.txt" || true
             adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#verifyJavaRecovery no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/crash-java-recovery.txt"
             grep -q 'OK (1 test)' "$RUNNER_TEMP/crash-java-recovery.txt"

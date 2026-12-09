@@ -9,6 +9,8 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         var decoder = OpusDecoder(48000, channels)
         val packets = HashMap<Int, ByteArray>()
         var expected: Int? = null
+        val firstArrival = now
+        var firstDecoded = false
         var startAt = now + 40
         var lastAt = now
         var previousArrival = now
@@ -77,6 +79,10 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
                     try {
                         s.samples = s.decoder.decode(packet, 0, packet?.size ?: 0, s.pcm, 0, if (packet == null) 960 else 5760, false)
                         s.cursor = 0
+                        if (packet != null && !s.firstDecoded) {
+                            s.firstDecoded = true
+                            log("RX_FIRST_DECODED sender=$id fromArrivalMs=${now - s.firstArrival} samples=${s.samples}")
+                        }
                         if (packet == null) { s.lost++; s.missing++ } else s.missing = 0
                     } catch (e: Exception) {
                         log("RX decode error sender=$id type=${e.javaClass.simpleName}")
