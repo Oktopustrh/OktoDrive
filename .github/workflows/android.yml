@@ -106,7 +106,7 @@ jobs:
             adb shell pm grant no.oktodrive.ts android.permission.RECORD_AUDIO
             adb shell am instrument -w no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/android7-test-results.txt"
             adb logcat -d -s OktoDriveTlsTest:I '*:S'
-            grep -q 'OK (4 tests)' "$RUNNER_TEMP/android7-test-results.txt"
+            grep -q 'OK (5 tests)' "$RUNNER_TEMP/android7-test-results.txt"
       - name: Upload signed APK and test results
         if: always()
         uses: actions/upload-artifact@v7

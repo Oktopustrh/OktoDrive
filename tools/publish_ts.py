@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as d:
     checksum = root/(name+".sha256")
     checksum.write_text(metadata["sha256"]+"  "+name+"\n")
     if gh("release","view",tag,"--repo",repo,check=False).returncode!=0:
-        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Android 7+. Fixes delayed last-speaker names and adds domain-scoped public CA roots for older radios. Signed with the existing key; install over the current app. Older TM7 builds with a certificate error need one manual update. Android confirmation required.","--latest=false","--repo",repo)
+        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Pilot 0.3.26: TX gain from -12 to +12 dB and optional warm TX EQ in microphone settings. Gain defaults to 0 dB; EQ defaults off. Existing microphone attenuation, Speex, bitrate, digital silence test and volume logging retained. RX unchanged. Install over the current app with the existing signing key. Available through the Pilot update button; manual APK fallback for older TM7 devices.","--latest=false","--repo",repo)
     else:
         raise RuntimeError("Version release already exists; increase versionCode")
     # Verify the actual public versioned APK before advertising it in the channel.
