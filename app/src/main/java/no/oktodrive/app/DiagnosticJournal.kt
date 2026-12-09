@@ -71,7 +71,7 @@ internal object DiagnosticJournal {
         FileOutputStream(File(app.noBackupFilesDir, "ts-diagnostics.log"), true).use {
             it.write(report.toByteArray(Charsets.UTF_8)); it.fd.sync()
         }
-        RemoteDiagnostics.append(app, report)
+        RemoteDiagnostics.append(app, report, critical = true)
         true
     }.getOrDefault(false)
     private var crashInstalled = false

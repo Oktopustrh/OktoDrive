@@ -127,16 +127,21 @@ internal object RemoteDiagnostics {
         s = s.replace(Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b"), "[email]")
         return s
     }
-    fun append(c: Context, line: String) {
+    fun append(c: Context, line: String, critical: Boolean = false) {
         synchronized(lock) {
             if (!allowed(c)) return
             val f = active(c)
-            if (f.length() >= LIMIT) {
+            if (critical && f.length() >= LIMIT + 512000L) throw java.io.IOException("Crash queue reserve full")
+            if (!critical && f.length() >= LIMIT) {
                 val p = prefs(c)
                 p.edit().putInt("dropped", p.getInt("dropped", 0) + 1).apply()
                 return
             }
-            f.appendText(scrub(line), Charsets.UTF_8)
+            val clean = scrub(line).toByteArray(Charsets.UTF_8)
+            java.io.FileOutputStream(f, true).use {
+                it.write(clean)
+                if (critical) it.fd.sync()
+            }
         }
     }
     private fun readResponse(conn: HttpURLConnection): String {
