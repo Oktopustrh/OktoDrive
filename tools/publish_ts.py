@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as d:
     checksum = root/(name+".sha256")
     checksum.write_text(metadata["sha256"]+"  "+name+"\n")
     if gh("release","view",tag,"--repo",repo,check=False).returncode!=0:
-        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Pilot 0.3.26: TX gain from -12 to +12 dB and optional warm TX EQ in microphone settings. Gain defaults to 0 dB; EQ defaults off. Existing microphone attenuation, Speex, bitrate, digital silence test and volume logging retained. RX unchanged. Install over the current app with the existing signing key. Available through the Pilot update button; manual APK fallback for older TM7 devices.","--latest=false","--repo",repo)
+        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Pilot 0.3.27: Persistent Java and native crash reports recovered into the private diagnostic queue on next startup. Unexpected process stops are marked with unknown cause rather than claimed as confirmed crashes. Includes native crash capture for Android 7 radios and platform process-exit reasons on newer Android. TX/RX behavior unchanged from 0.3.26. Update manually with the Pilot update button; install over the existing app with the same signing key.","--latest=false","--repo",repo)
     else:
         raise RuntimeError("Version release already exists; increase versionCode")
     # Verify the actual public versioned APK before advertising it in the channel.

@@ -588,6 +588,7 @@ class MainActivity : Activity() {
         previousLogs = (previousLogs + "\n--- SESSION ---\n" + client.diagnostics()).takeLast(400000)
     }
     private fun exitApp() {
+        CrashReports.cleanExit(this)
         DiagnosticJournal.write(this, "APP explicit exit; reconnect disabled")
         stopHardwarePtt()
         logout()
@@ -1453,6 +1454,7 @@ class MainActivity : Activity() {
         RemoteDiagnostics.start(this)
         volumeLogHandler.post(volumeLogPoll)
         DiagnosticJournal.installCrashHandler(this)
+        CrashReports.active(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} build=${BuildConfig.VERSION_CODE}")
         DiagnosticJournal.requestUpload(this)
         applyScreenSettings()
