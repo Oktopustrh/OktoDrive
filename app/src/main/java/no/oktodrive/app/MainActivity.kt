@@ -87,8 +87,21 @@ class MainActivity : Activity() {
         e.putInt("ts_button_${action}_code",key.keyCode).putInt("ts_button_${action}_scan",key.scanCode).apply()
     }
     private var pttNeedsRelease = false
+    private lateinit var silenceTestButton: Button
+    private var silenceTestHeld = false
+    private val silenceTestTimeout = Runnable { stopSilenceTest() }
+
+    private fun stopSilenceTest() {
+        if (!silenceTestHeld) return
+        silenceTestHeld = false
+        ts?.releasePtt()
+        silenceTestButton.removeCallbacks(silenceTestTimeout)
+        silenceTestButton.text = "TEST – DIGITAL STILLHET"
+        silenceTestButton.parent?.requestDisallowInterceptTouchEvent(false)
+    }
     private fun stopHardwarePtt(requireRelease: Boolean = true) {
-        if (requireRelease && (hardwareStates["ptt"]?.isHeld() == true || ts?.isTransmitting() == true)) pttNeedsRelease = true
+        if (requireRelease && (hardwareStates["ptt"]?.isHeld() == true || (!silenceTestHeld && ts?.isTransmitting() == true))) pttNeedsRelease = true
+        stopSilenceTest()
         hardwareStates.values.forEach { it.release() }
         hardwarePressedAt.clear(); hardwareDownSource.clear()
         stopBrowseHold(true)
@@ -99,7 +112,7 @@ class MainActivity : Activity() {
         }
     }
     private fun startRadioPtt() {
-        if (pttNeedsRelease) return
+        if (pttNeedsRelease || silenceTestHeld) return
         if (ts?.connected() != true || tsBusy || mutedSpeaker || afkPending) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),902)
@@ -116,6 +129,9 @@ class MainActivity : Activity() {
         if (::muteButton.isInitialized) muteButton.text = if (afkPending) "BYTTER KANAL …" else if (mutedSpeaker) "UNMUTE – TILBAKE" else "MUTE – AFK"
         if (::muteButton.isInitialized) muteButton.isEnabled = mumbleConnected && !afkPending
         if (::pttButton.isInitialized) pttButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
+        if (::silenceTestButton.isInitialized) {
+            silenceTestButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
+        }
         navButtons.forEach { it.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending }
     }
     private fun toggleRadioMute() {
@@ -436,6 +452,9 @@ class MainActivity : Activity() {
     private fun setRadioEnabled(enabled: Boolean) {
         updateConnectionBadge(enabled)
         pttButton.isEnabled = enabled && !mutedSpeaker && !afkPending
+        if (::silenceTestButton.isInitialized) {
+            silenceTestButton.isEnabled = enabled && !mutedSpeaker && !afkPending
+        }
         navButtons.forEach { it.isEnabled = enabled && !mutedSpeaker && !afkPending }
         if (::muteButton.isInitialized) muteButton.isEnabled = enabled && !afkPending
     }
@@ -1538,6 +1557,7 @@ class MainActivity : Activity() {
                 setOnTouchListener { _, event ->
                     when (event.actionMasked) {
                         android.view.MotionEvent.ACTION_DOWN -> {
+                            if (silenceTestHeld) return@setOnTouchListener true
                             ts?.logUi("PTT down microphonePermission=" + (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED))
                             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 902)
@@ -1548,7 +1568,8 @@ class MainActivity : Activity() {
                             }
                         }
                         android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_UP -> {
-                            ts?.releasePtt(); text = "HOLD INNE FOR Å SNAKKE"
+                            if (!silenceTestHeld) ts?.releasePtt()
+                            text = "HOLD INNE FOR Å SNAKKE"
                             background = rounded(blue,12)
                             parent.requestDisallowInterceptTouchEvent(false)
                         }
@@ -1561,6 +1582,29 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+
+        silenceTestButton = Button(this).apply {
+            text = "TEST – DIGITAL STILLHET"
+            isEnabled = false
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        if (!silenceTestHeld && ts?.connected() == true && !tsBusy &&
+                            !mutedSpeaker && !afkPending && ts?.pressSilenceTest() == true) {
+                            silenceTestHeld = true
+                            text = "SENDER STILLHET – SLIPP FOR Å STOPPE"
+                            parent.requestDisallowInterceptTouchEvent(true)
+                            postDelayed(silenceTestTimeout, 10_000L)
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL,
+                    android.view.MotionEvent.ACTION_POINTER_UP -> stopSilenceTest()
+                }
+                true
+            }
+        }
+        channelCard.addView(silenceTestButton)
 
         channelCard.addView(Button(this).apply {
             muteButton = this
