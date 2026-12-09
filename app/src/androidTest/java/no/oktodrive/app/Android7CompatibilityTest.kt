@@ -194,24 +194,25 @@ class Android7CompatibilityTest {
         context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
         val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val downloads = java.util.concurrent.atomic.AtomicInteger()
         try {
             instrumentation.runOnMainSync {
-                var downloads = 0
                 val update = AppUpdate("no.oktodrive.ts", 9999, "test", 24, "", "")
                 val manifest = org.json.JSONObject().put("releaseNotes", "Forbedret automatisk tilkobling")
-                val dialog = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads++ }
+                val dialog = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads.incrementAndGet() }
                 dialog.show()
                 val message = dialog.findViewById<android.widget.TextView>(android.R.id.message).text.toString()
                 assertTrue(message.contains("Dette er nytt"))
                 assertTrue(message.contains("Forbedret automatisk tilkobling"))
-                assertEquals(0, downloads)
+                assertEquals(0, downloads.get())
                 dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
-                assertEquals(0, downloads)
-                val next = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads++ }
+                assertEquals(0, downloads.get())
+                val next = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads.incrementAndGet() }
                 next.show()
                 next.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-                assertEquals(1, downloads)
             }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, downloads.get())
         } finally { instrumentation.runOnMainSync { activity.finish() } }
     }
 
