@@ -19,7 +19,13 @@ repo = os.environ["GITHUB_REPOSITORY"]
 tag = "ts-"+p[3]
 assert re.fullmatch(r"ts-[0-9.]+",tag)
 name = "OktoDrive-TS-"+p[3]+".apk"
-metadata = dict(applicationId=p[1],versionCode=int(p[2]),versionName=p[3],minSdk=int(minimum[1]),certificateSha256=signers[0].lower(),sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),downloadUrl=f"https://github.com/{repo}/releases/download/{tag}/{name}",sourceCommit=os.environ["GITHUB_SHA"])
+history = json.loads(Path("app/src/main/assets/pilot-releases.json").read_text())
+current = [x for x in history if x["versionCode"] == int(p[2]) and x["versionName"] == p[3]]
+assert len(current) == 1 and current[0]["notes"].strip(), "Missing release notes for this build"
+notes = current[0]["notes"].strip()
+assert len(notes) <= 1200, "Pilot release notes must be concise"
+history = sorted([x for x in history if x["versionCode"] <= int(p[2])], key=lambda x: x["versionCode"], reverse=True)[:12]
+metadata = dict(applicationId=p[1],versionCode=int(p[2]),versionName=p[3],minSdk=int(minimum[1]),certificateSha256=signers[0].lower(),sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),downloadUrl=f"https://github.com/{repo}/releases/download/{tag}/{name}",sourceCommit=os.environ["GITHUB_SHA"],releaseNotes=notes,releaseHistory=history)
 def gh(*args,check=True):
     return subprocess.run(["gh",*args],check=check,capture_output=True,text=True)
 with tempfile.TemporaryDirectory() as d:
@@ -40,7 +46,7 @@ with tempfile.TemporaryDirectory() as d:
     checksum = root/(name+".sha256")
     checksum.write_text(metadata["sha256"]+"  "+name+"\n")
     if gh("release","view",tag,"--repo",repo,check=False).returncode!=0:
-        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes","Pilot 0.3.27: Persistent Java and native crash reports recovered into the private diagnostic queue on next startup. Unexpected process stops are marked with unknown cause rather than claimed as confirmed crashes. Includes native crash capture for Android 7 radios and platform process-exit reasons on newer Android. TX/RX behavior unchanged from 0.3.26. Update manually with the Pilot update button; install over the existing app with the same signing key.","--latest=false","--repo",repo)
+        gh("release","create",tag,str(root/name),str(root/"update-ts.json"),str(checksum),"--target",os.environ["GITHUB_SHA"],"--title","OktoDrive TS "+p[3],"--notes",notes,"--latest=false","--repo",repo)
     else:
         raise RuntimeError("Version release already exists; increase versionCode")
     # Verify the actual public versioned APK before advertising it in the channel.

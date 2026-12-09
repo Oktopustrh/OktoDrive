@@ -38,9 +38,8 @@ internal class UpdateInstaller(private val activity: Activity, private val relea
                 val hash = m.getString("sha256")
                 require(hash.matches(Regex("[0-9a-fA-F]{64}")))
                 activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed) AlertDialog.Builder(activity).setTitle("Ny OktoDrive TS " + update.versionName)
-                        .setMessage("Last ned og installer oppdateringen. Android ber om bekreftelse. Identitet og innstillinger beholdes.")
-                        .setNegativeButton("Senere",null).setPositiveButton("Oppdater") { _,_ -> install(update,hash) }.show()
+                    if (!activity.isFinishing && !activity.isDestroyed)
+                        PilotReleaseNotes.updateDialog(activity, update, code, m) { install(update, hash) }.show()
                 }
             } catch (e: java.io.FileNotFoundException) { http.failure(e); dialog("Ingen TS-oppdatering er publisert ennå.") }
               catch (e: Exception) { dialog("Kunne ikke sjekke oppdatering: " + http.failure(e)) }

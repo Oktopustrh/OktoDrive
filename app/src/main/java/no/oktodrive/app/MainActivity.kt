@@ -596,7 +596,7 @@ class MainActivity : Activity() {
         audioRoute?.close()
         finishAndRemoveTask()
     }
-    private fun logout() {
+    internal fun logout() {
         DiagnosticJournal.write(this, "APP manual logout")
         prefs.edit().putBoolean("resume_session", false).apply()
         sessionProfile = null
@@ -727,7 +727,7 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun startTeamSpeak(host: String, port: Int, name: String, password: String, resumeChannel: Int? = null) {
+    private fun startTeamSpeak(host: String, port: Int, name: String, password: String, resumeChannel: Int? = null, automaticStart: Boolean = false) {
         if (connecting) return
         DiagnosticJournal.write(this, "LOGIN_REQUEST model=${android.os.Build.MODEL} build=${BuildConfig.VERSION_CODE} rxGain=${receiveGain()} rxAgc=${prefs.getBoolean("rx_agc",true)} txLowerLevel=${prefs.getBoolean("tx_low_level",false)} reconnect=$reconnecting")
         DiagnosticJournal.requestUpload(this)
@@ -819,12 +819,18 @@ class MainActivity : Activity() {
                 }, onFailure = { e ->
                     DiagnosticJournal.requestUpload(this)
                     ts = null
-                    if (reconnecting) {
+                    if ((reconnecting || automaticStart) && prefs.getBoolean("auto_reconnect", true) && AutoConnectPolicy.retryable(e)) {
+                        reconnecting = true
+                        connectionStatus.text = "● Tilkobling utsatt – prøver igjen"
+                        connectButton.text = "KOBLE FRA"
+                        DiagnosticJournal.write(this, "AUTO_CONNECT retry scheduled type=${e.javaClass.simpleName}")
                         client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
                         return@runOnUiThread
                     }
+                    reconnecting = false
                     sessionProfile = null
                     sessionPassword = ""
+                    connectButton.text = "KOBLE TIL TEAMSPEAK"
                     logoutButton.isEnabled = false
                     RadioService.stop(this)
                     client.close()
@@ -1400,7 +1406,7 @@ class MainActivity : Activity() {
             }
             item(body,"Kallenavn / tilkobling") { dialog.dismiss(); setupPanel.visibility = View.VISIBLE }
             item(body,"Identitet") { AlertDialog.Builder(this).setTitle("TeamSpeak-identitet").setMessage("Eksisterende identitet beholdes ved oppdatering. Identitetsfilen lagres privat på enheten.").setPositiveButton("Lukk", null).show() }
-            check(body,"Automatisk tilkobling", "resume_session")
+            check(body,"Koble til server ved appstart", "auto_connect_enabled")
             check(body,"Automatisk reconnect", "auto_reconnect")
             item(body,"Velg kanal") { showChannelPicker() }; item(body,"Brukere i kanalen") { showChannelUsers() }
             item(body,"Logg av") { dialog.dismiss(); logout() }
@@ -1432,6 +1438,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Loggfilter").setItems(filters) { _, n -> showDiagnostics(filters[n]) }.show()
             }
             item(body,"Sjekk appoppdatering") { checkForUpdates() }
+            item(body,"Nytt i denne versjonen") { PilotReleaseNotes.showInstalled(this) }
         }
         dialog.show()
     }
@@ -1544,13 +1551,13 @@ class MainActivity : Activity() {
 
         val serverCard = card()
         setupPanel = serverCard
-        serverCard.addView(text("Testpålogging", 22f, navy, true))
+        serverCard.addView(text("Pålogging", 22f, navy, true))
         serverCard.addView(spacer(14))
 
         val (nameBox, nameInput) = field("Fullt navn", prefs.getString("name", "").orEmpty().replace(Regex("(?i)\\s*\\(Test\\)$"), ""), "Fornavn Etternavn")
         serverCard.addView(nameBox)
         serverCard.addView(spacer(10))
-        serverCard.addView(text("Testnavnet får automatisk (Test). Tilgang godkjennes av OktoAccess.", 14f, muted))
+        serverCard.addView(text("Tilgang godkjennes av OktoAccess.", 14f, muted))
         val (passwordBox, passwordInput) = field("Testpassord", value = loadTestPassword(), hint = "Kun første gang")
         passwordInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         passwordBox.visibility = if (BuildConfig.TEST_SERVER_PASSWORD.isEmpty()) View.VISIBLE else View.GONE
@@ -1563,7 +1570,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             background = rounded(blue, 12)
         }
-        connectButton.setOnClickListener {
+        fun connectFromFields(automatic: Boolean) {
             if (mumbleConnected || reconnecting || connecting) {
                 logout()
             } else {
@@ -1576,10 +1583,11 @@ class MainActivity : Activity() {
                     val lastChannel = prefs.getInt("last_channel", -1).takeIf {
                         it > 0 && name.equals(prefs.getString("name", ""), ignoreCase = true)
                     }
-                    startTeamSpeak(profile.host, profile.port, "$name (Test)", password, lastChannel)
+                    startTeamSpeak(profile.host, profile.port, name, password, lastChannel, automaticStart = automatic)
                 }
             }
         }
+        connectButton.setOnClickListener { connectFromFields(false) }
         serverCard.addView(spacer(10))
         serverCard.addView(
             connectButton,
@@ -1829,14 +1837,21 @@ class MainActivity : Activity() {
             refreshHandler.post(speakerTick)
             scheduleTsRefresh(client)
             scheduleLogCheckpoint(client, 0)
-        } else if (prefs.getBoolean("resume_session", true) &&
-            nameInput.text.isNotBlank() && passwordInput.text.isNotBlank()
-        ) {
+        } else if (AutoConnectPolicy.shouldStart(
+            prefs.getBoolean("auto_connect_enabled", true),
+            nameInput.text.isNotBlank() && passwordInput.text.isNotBlank(),
+            savedInstanceState != null, prefs.getBoolean("resume_session", true)
+        )) {
             if (retained != null) {
                 retained.client.close()
                 RadioService.stop(this)
             }
-            root.post { if (!isDestroyed && !connecting && ts == null) connectButton.performClick() }
+            DiagnosticJournal.write(this, "AUTO_CONNECT startup scheduled")
+            root.post { if (!isDestroyed && !connecting && ts == null) connectFromFields(true) }
+        }
+        if (savedInstanceState == null && prefs.getString("name", "").orEmpty().isNotBlank() &&
+            prefs.getInt("release_notes_seen", 0) < BuildConfig.VERSION_CODE) {
+            root.post { if (!isFinishing && !isDestroyed) PilotReleaseNotes.showInstalled(this) }
         }
     }
 }
