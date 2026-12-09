@@ -152,15 +152,23 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally { runCatching { track?.stop() }; runCatching { track?.release() } }
     }
-    @Synchronized fun press(): Boolean {
+    private var silenceTest = false
+    @Synchronized fun press(digitalSilence: Boolean = false): Boolean {
         if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
-        captureThread = Thread({ capture(token) }, "TS-capture").apply { start() }
+        silenceTest = digitalSilence
+        captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token) }, "TS-capture").apply { start() }
         log("PTT pressed")
         return true
     }
     @Synchronized fun release() {
-        txDrainUntil = if (talking) android.os.SystemClock.elapsedRealtime() + 200L else txDrainUntil
+        if (silenceTest) {
+            silenceTest = false
+            txDrainUntil = 0
+            outgoing.clear()
+        } else if (talking) {
+            txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
+        }
         talking = false; generation++
         runCatching { recording?.stop() }
         log("PTT released; TX total=${tx.get()}")
@@ -175,6 +183,31 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         }
         log("TX microphone effect $name requested=off actual=${enabled ?: "unknown"}")
         return effect
+    }
+
+    private fun captureSilence(token: Int) {
+        val clock = android.os.SystemClock::elapsedRealtime
+        val deadline = clock() + 10_000L
+        try {
+            val encoder = SoftwareOpusEncoder(bitrate)
+            val silence = ByteArray(1920)
+            log("TX digital silence test started")
+            while (running && talking && token == generation && clock() < deadline) {
+                val frameStarted = clock()
+                val bytes = encoder.encode(silence)
+                synchronized(this) {
+                    if (running && talking && token == generation && clock() < deadline) {
+                        if (!outgoing.offer(bytes)) log("TX silence queue overflow; frame dropped")
+                    }
+                }
+                Thread.sleep((20L - (clock() - frameStarted)).coerceAtLeast(1L))
+            }
+        } catch (e: Exception) {
+            if (talking && token == generation) log("TX digital silence test error: ${e.message}")
+        } finally {
+            synchronized(this) { if (token == generation) release() }
+            log("TX digital silence test stopped")
+        }
     }
 
     private fun capture(token: Int) {
