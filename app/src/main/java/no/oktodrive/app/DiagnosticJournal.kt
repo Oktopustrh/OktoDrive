@@ -2,6 +2,7 @@ package no.oktodrive.app
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.time.Instant
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ArrayBlockingQueue
@@ -37,15 +38,12 @@ internal object DiagnosticJournal {
         if (crashInstalled) return
         crashInstalled = true
         val app = context.applicationContext
+        CrashReports.start(app, processSession)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching {
-                val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} CRASH type=${error.javaClass.name} stack=${error.stackTrace.take(12).joinToString(" | ")}\n"
-                File(app.noBackupFilesDir, "ts-crash.pending").appendText(line)
-            }
+            runCatching { CrashReports.recordJava(app, thread, error) }
             previous?.uncaughtException(thread, error) ?: android.os.Process.killProcess(android.os.Process.myPid())
         }
-        val pending = File(app.noBackupFilesDir, "ts-crash.pending")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val tick = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
         main.post(object : Runnable { override fun run() { tick.set(android.os.SystemClock.elapsedRealtime()); main.postDelayed(this, 1000L) } })
@@ -58,18 +56,24 @@ internal object DiagnosticJournal {
                 requestUpload(app)
             } else if (delay < 3000L && flagged.compareAndSet(true, false)) { write(app, "UI_STALL recovered"); requestUpload(app) }
         }, 10, 10, TimeUnit.SECONDS)
-        if (pending.exists()) {
-            worker.execute {
-                runCatching {
-                    val report = pending.readText()
-                    File(app.noBackupFilesDir, "ts-diagnostics.log").appendText(report)
-                    RemoteDiagnostics.append(app, report)
-                    pending.delete()
-                }
-                RemoteDiagnostics.request(app)
-            }
+        worker.execute {
+            runCatching { CrashReports.recover(app) }
+            RemoteDiagnostics.request(app)
         }
     }
+    internal fun persistRecovered(context: Context, text: String): Boolean = runCatching {
+        val app = context.applicationContext
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .take(8).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val report = text.lineSequence().filter { it.isNotBlank() }.joinToString("\n", postfix="\n") {
+            "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} recoveredReport=$id ${it.take(1000)}"
+        }
+        FileOutputStream(File(app.noBackupFilesDir, "ts-diagnostics.log"), true).use {
+            it.write(report.toByteArray(Charsets.UTF_8)); it.fd.sync()
+        }
+        RemoteDiagnostics.append(app, report)
+        true
+    }.getOrDefault(false)
     private var crashInstalled = false
     fun read(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
         .joinToString("\n") { name -> runCatching { File(context.noBackupFilesDir, name).readText() }.getOrDefault("") }

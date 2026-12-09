@@ -3,7 +3,7 @@ android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1056; versionName = "0.3.26"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1057; versionName = "0.3.27"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     ndkVersion = "27.0.12077973"
     externalNativeBuild {
         cmake {
@@ -44,6 +44,7 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    implementation("com.iqiyi.xcrash:xcrash-android-lib:3.1.0")
     implementation("com.github.manevolent:ts3j:1.0.3")
     implementation("io.github.jaredmdobson:concentus:1.0.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
