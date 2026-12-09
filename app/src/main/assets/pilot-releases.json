@@ -1,0 +1,17 @@
+[
+  {
+    "versionCode": 1056,
+    "versionName": "0.3.26",
+    "notes": "• TX-forsterkning fra −12 til +12 dB.\n• To valg for varmere sendelyd med mindre diskant.\n• Standard: 0 dB og EQ av."
+  },
+  {
+    "versionCode": 1057,
+    "versionName": "0.3.27",
+    "notes": "• Krasjrapporter fra hele appen lagres og hentes inn i loggen ved neste oppstart.\n• Bedre rapportering av krasj i innebygd kode på eldre radioer.\n• Brå stopp uten kjent årsak registreres også."
+  },
+  {
+    "versionCode": 1058,
+    "versionName": "0.3.28",
+    "notes": "• Automatisk servertilkobling er et eget, varig valg og er på som standard.\n• Automatisk oppstartstilkobling prøver igjen ved midlertidige nettfeil når automatisk reconnect er på.\n• Oppdateringsvarselet viser nå hva som er nytt.\n• Appen legger ikke lenger «(Test)» til navnet.\n• Lydbehandlingen er uendret fra 0.3.27."
+  }
+]

@@ -72,7 +72,7 @@ class Android7CompatibilityTest {
     }
     @Test fun testStartupAndForegroundService() {
         val context = instrumentation.targetContext
-        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).commit()
+        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).putBoolean("auto_connect_enabled", false).putInt("release_notes_seen", BuildConfig.VERSION_CODE).commit()
         context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -102,7 +102,7 @@ class Android7CompatibilityTest {
 
     @Test fun testSettingsCategoriesCollapsedAndNamesPreserved() {
         val context = instrumentation.targetContext
-        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).commit()
+        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone").putString("device_profile", "mobile").putBoolean("resume_session", false).putBoolean("auto_connect_enabled", false).putInt("release_notes_seen", BuildConfig.VERSION_CODE).commit()
         context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
         val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         try {
@@ -127,7 +127,7 @@ class Android7CompatibilityTest {
         val context = instrumentation.targetContext
         val settings = context.getSharedPreferences("server_settings", 0)
         settings.edit().putString("screen_mode", "phone").putString("device_profile", "mobile")
-            .putBoolean("resume_session", false).putInt("rx_gain", 137).putBoolean("rx_agc", false)
+            .putBoolean("resume_session", false).putBoolean("auto_connect_enabled", false).putInt("release_notes_seen", BuildConfig.VERSION_CODE).putInt("rx_gain", 137).putBoolean("rx_agc", false)
             .putInt("tx_gain_db", 6).putInt("tx_eq_db", -3).commit()
         context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
         val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
@@ -160,6 +160,67 @@ class Android7CompatibilityTest {
                 } finally { reopened.dismiss() }
             }
         } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+
+
+    @Test fun testAutoConnectPreferenceSurvivesLogoutAndRestart() {
+        val context = instrumentation.targetContext
+        val prefs = context.getSharedPreferences("server_settings", 0)
+        prefs.edit().putString("screen_mode", "phone").putBoolean("auto_connect_enabled", false)
+            .putInt("release_notes_seen", BuildConfig.VERSION_CODE).commit()
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
+        var activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        instrumentation.runOnMainSync {
+            prefs.edit().putBoolean("auto_connect_enabled", true).commit()
+            activity.logout()
+            assertTrue(prefs.getBoolean("auto_connect_enabled", false))
+            assertFalse(prefs.getBoolean("resume_session", true))
+            activity.finish()
+        }
+        instrumentation.waitForIdleSync()
+        activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            assertTrue(prefs.getBoolean("auto_connect_enabled", false))
+            assertTrue(AutoConnectPolicy.shouldStart(true, true, false, prefs.getBoolean("resume_session", true)))
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+
+    @Test fun testUpdateDialogShowsNotesBeforeUserChoosesDownload() {
+        val context = instrumentation.targetContext
+        context.getSharedPreferences("server_settings", 0).edit().putString("screen_mode", "phone")
+            .putBoolean("auto_connect_enabled", false).putInt("release_notes_seen", BuildConfig.VERSION_CODE).commit()
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                var downloads = 0
+                val update = AppUpdate("no.oktodrive.ts", 9999, "test", 24, "", "")
+                val manifest = org.json.JSONObject().put("releaseNotes", "Forbedret automatisk tilkobling")
+                val dialog = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads++ }
+                dialog.show()
+                val message = dialog.findViewById<android.widget.TextView>(android.R.id.message).text.toString()
+                assertTrue(message.contains("Dette er nytt"))
+                assertTrue(message.contains("Forbedret automatisk tilkobling"))
+                assertEquals(0, downloads)
+                dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+                assertEquals(0, downloads)
+                val next = PilotReleaseNotes.updateDialog(activity, update, 1057, manifest) { downloads++ }
+                next.show()
+                next.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                assertEquals(1, downloads)
+            }
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+
+    @Test fun testPackagedReleaseNotesMatchInstalledBuild() {
+        val entries = PilotReleaseNotes.installed(instrumentation.targetContext)
+        val current = entries.single { it.code == BuildConfig.VERSION_CODE.toLong() }
+        assertEquals(BuildConfig.VERSION_NAME, current.name)
+        assertTrue(current.notes.contains("servertilkobling"))
+        assertTrue(current.notes.contains("oppdat", true))
     }
 
     @Test fun testSoftwareOpusProducesDecodableSpeech() {
