@@ -1408,6 +1408,8 @@ class MainActivity : Activity() {
             item(body,"Identitet") { AlertDialog.Builder(this).setTitle("TeamSpeak-identitet").setMessage("Eksisterende identitet beholdes ved oppdatering. Identitetsfilen lagres privat på enheten.").setPositiveButton("Lukk", null).show() }
             check(body,"Koble til server ved appstart", "auto_connect_enabled")
             check(body,"Automatisk reconnect", "auto_reconnect")
+            check(body,"Hold radioen klar under stillhet", "radio_idle_protection")
+            body.addView(text("Hvilevernet gjelder mens radioen er tilkoblet og kan øke strømforbruket.", 14f, muted))
             item(body,"Velg kanal") { showChannelPicker() }; item(body,"Brukere i kanalen") { showChannelUsers() }
             item(body,"Logg av") { dialog.dismiss(); logout() }
         }
