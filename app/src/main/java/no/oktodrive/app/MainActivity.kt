@@ -364,16 +364,18 @@ class MainActivity : Activity() {
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
     private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 0).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
+    private fun txGainDb() = prefs.getInt("tx_gain_db", 0).coerceIn(-12, 12)
+    private fun txEqDb() = prefs.getInt("tx_eq_db", 0).takeIf { it in listOf(0, -3, -6) } ?: 0
     private fun txUseMic() = prefs.getBoolean("tx_use_mic", true)
     private fun txSpeexDb() = prefs.getInt("tx_speex_db", -10).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
     private fun applyAudioSettings() {
-        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 48000), txUseMic(), txSpeexDb())
+        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 48000), txUseMic(), txSpeexDb(), txGainDb(), txEqDb())
         ts?.setLocalSilence(mutedSpeaker)
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
     }
-    private fun showTxLevel() {
+    internal fun showTxLevel(): AlertDialog {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
         fun choices(title: String, options: List<Pair<String, Int>>, selected: Int, onChange: (Int) -> Unit) {
             panel.addView(text(title, 18f, navy))
@@ -395,6 +397,33 @@ class MainActivity : Activity() {
         choices("Speex-støydemping", listOf("Av" to 0, "Lav (standard)" to -10, "Middels" to -20, "Høy" to -30), txSpeexDb()) {
             prefs.edit().putInt("tx_speex_db", it).apply()
             applyAudioSettings()
+        }
+        fun txGainText(db: Int) = "TX-forsterkning: ${if (db > 0) "+" else ""}$db dB"
+        val gainLabel = text(txGainText(txGainDb()), 18f, navy)
+        panel.addView(gainLabel)
+        panel.addView(android.widget.SeekBar(this).apply {
+            contentDescription = "TX-forsterkning"
+            max = 24
+            progress = txGainDb() + 12
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val db = value - 12
+                    gainLabel.text = txGainText(db)
+                    prefs.edit().putInt("tx_gain_db", db).apply()
+                    applyAudioSettings()
+                    DiagnosticJournal.write(this@MainActivity, "TX settings gainDb=$db eqDb=${txEqDb()}")
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        })
+        panel.addView(text("−12 til +12 dB. 0 dB er standard. Pluss øker også bakgrunnsstøy.", 14f, muted))
+        choices("TX-EQ", listOf("Av (standard)" to 0, "Varm – mindre diskant (−3 dB)" to -3,
+            "Varmere – mindre diskant (−6 dB)" to -6), txEqDb()) {
+            prefs.edit().putInt("tx_eq_db", it).apply()
+            applyAudioSettings()
+            DiagnosticJournal.write(this@MainActivity, "TX settings gainDb=${txGainDb()} eqDb=$it")
         }
         val levels = listOf(0, 3, 6, 9)
         panel.addView(text("Mikrofondemping", 18f, navy))
@@ -463,6 +492,7 @@ class MainActivity : Activity() {
             if (silenceTestButton === testButton) silenceTestButton = null
         }
         dialog.show()
+        return dialog
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }

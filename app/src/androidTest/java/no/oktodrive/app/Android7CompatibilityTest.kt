@@ -122,6 +122,46 @@ class Android7CompatibilityTest {
         } finally { instrumentation.runOnMainSync { activity.finish() } }
     }
 
+
+    @Test fun testTxControlsPersistWithoutChangingReceiveSettings() {
+        val context = instrumentation.targetContext
+        val settings = context.getSharedPreferences("server_settings", 0)
+        settings.edit().putString("screen_mode", "phone").putString("device_profile", "mobile")
+            .putBoolean("resume_session", false).putInt("rx_gain", 137).putBoolean("rx_agc", false)
+            .putInt("tx_gain_db", 6).putInt("tx_eq_db", -3).commit()
+        context.getSharedPreferences("remote_diagnostics", 0).edit().putBoolean("consent", false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                fun all(view: android.view.View): List<android.view.View> = listOf(view) +
+                    if (view is android.view.ViewGroup) (0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList()
+                val dialog = activity.showTxLevel()
+                try {
+                    val views = all(dialog.window!!.decorView)
+                    val labels = views.filterIsInstance<android.widget.TextView>().map { it.text.toString() }
+                    assertTrue(labels.contains("TX-forsterkning: +6 dB"))
+                    assertTrue(labels.contains("TX-EQ"))
+                    assertTrue(labels.contains("TEST – DIGITAL STILLHET"))
+                    val gain = views.filterIsInstance<android.widget.SeekBar>().first { it.contentDescription == "TX-forsterkning" }
+                    assertEquals(24, gain.max)
+                    assertEquals(18, gain.progress)
+                    val eq = views.filterIsInstance<android.widget.RadioButton>().first { it.text.startsWith("Varm –") }
+                    assertTrue(eq.isChecked)
+                    views.filterIsInstance<android.widget.RadioButton>().first { it.text.startsWith("Varmere –") }.performClick()
+                    assertEquals(-6, settings.getInt("tx_eq_db", 0))
+                    assertEquals(137, settings.getInt("rx_gain", 0))
+                    assertFalse(settings.getBoolean("rx_agc", true))
+                } finally { dialog.dismiss() }
+                val reopened = activity.showTxLevel()
+                try {
+                    assertTrue(all(reopened.window!!.decorView).filterIsInstance<android.widget.RadioButton>()
+                        .first { it.text.startsWith("Varmere –") }.isChecked)
+                } finally { reopened.dismiss() }
+            }
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+
     @Test fun testSoftwareOpusProducesDecodableSpeech() {
         val encoder = SoftwareOpusEncoder()
         val decoder = OpusDecoder(48000, 1)
