@@ -328,8 +328,10 @@ class MainActivity : Activity() {
     private var screenRoot: LinearLayout? = null
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
     private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 6).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
+    private fun txUseMic() = prefs.getBoolean("tx_use_mic", false)
+    private fun txSpeexDb() = prefs.getInt("tx_speex_db", 0).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
     private fun applyAudioSettings() {
-        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 24000))
+        ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 24000), txUseMic(), txSpeexDb())
         ts?.setLocalSilence(mutedSpeaker)
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
@@ -337,6 +339,27 @@ class MainActivity : Activity() {
     }
     private fun showTxLevel() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        fun choices(title: String, options: List<Pair<String, Int>>, selected: Int, onChange: (Int) -> Unit) {
+            panel.addView(text(title, 18f, navy))
+            panel.addView(android.widget.RadioGroup(this).apply {
+                options.forEach { (label, value) ->
+                    addView(android.widget.RadioButton(this@MainActivity).apply {
+                        id = View.generateViewId()
+                        text = label
+                        isChecked = value == selected
+                        setOnClickListener { onChange(value) }
+                    })
+                }
+            })
+        }
+        choices("Opptakskilde", listOf("Voice Recognition (standard)" to 0, "MIC" to 1), if (txUseMic()) 1 else 0) {
+            prefs.edit().putBoolean("tx_use_mic", it == 1).apply()
+            applyAudioSettings()
+        }
+        choices("Speex-støydemping", listOf("Av" to 0, "Lav" to -10, "Middels" to -20, "Høy" to -30), txSpeexDb()) {
+            prefs.edit().putInt("tx_speex_db", it).apply()
+            applyAudioSettings()
+        }
         val levels = listOf(0, 3, 6, 9)
         panel.addView(text("Mikrofondemping", 18f, navy))
         val group = android.widget.RadioGroup(this)
@@ -374,7 +397,7 @@ class MainActivity : Activity() {
         })
         panel.addView(text("16–48 kbit/s. Endringer gjelder fra neste PTT.", 14f, muted))
         val scrolling = ScrollView(this).apply { addView(panel) }
-        AlertDialog.Builder(this).setTitle("TX-lyd").setView(scrolling).setPositiveButton("Lukk", null).show()
+        AlertDialog.Builder(this).setTitle("Mikrofoninnstillinger").setView(scrolling).setPositiveButton("Lukk", null).show()
     }
     private fun showReceiveVolume() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -1304,7 +1327,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Skjermlysstyrke").setView(bar).setPositiveButton("Lagre") { _, _ -> prefs.edit().putInt("brightness",bar.progress.coerceAtLeast(5)).apply(); applyScreenSettings() }.setNeutralButton("Automatisk") { _, _ -> prefs.edit().remove("brightness").apply(); applyScreenSettings() }.show()
             }
         }
-        category("Lydinnstillinger") { body -> item(body,"Volum og sendebitrate") { showReceiveVolume() }; item(body,"Mikrofonnivå (TX)") { showTxLevel() }; item(body,"Lydruting") { showBluetooth() } }
+        category("Lydinnstillinger") { body -> item(body,"Volum og sendebitrate") { showReceiveVolume() }; item(body,"Mikrofoninnstillinger") { showTxLevel() }; item(body,"Lydruting") { showBluetooth() } }
         category("Logg og diagnostikk") { body ->
             val status = text(RemoteDiagnostics.status(this), 14f, muted); body.addView(status)
             item(body,"Oppdater loggstatus") { status.text = RemoteDiagnostics.status(this) }

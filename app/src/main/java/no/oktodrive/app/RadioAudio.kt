@@ -43,6 +43,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         return !isMuted(id)
     }
     @Volatile var rxAgc = true
+    @Volatile var txUseMic = false
+    @Volatile var txSpeexDb = 0
     @Volatile var txAttenuationDb = 0
     @Volatile var bitrate = 24000
     @Volatile private var playbackEpoch = 0
@@ -157,7 +159,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
         silenceTest = digitalSilence
-        captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token) }, "TS-capture").apply { start() }
+        val source = if (txUseMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+        val speexDb = txSpeexDb
+        captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token, source, speexDb) }, "TS-capture").apply { start() }
         log("PTT pressed")
         return true
     }
@@ -210,7 +214,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         }
     }
 
-    private fun capture(token: Int) {
+    private fun capture(token: Int, source: Int, speexDb: Int) {
+        var speex: SpeexTx? = null
         var echoCanceler: AudioEffect? = null
         var noiseSuppressor: AudioEffect? = null
         var agc: AudioEffect? = null
@@ -223,7 +228,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             val software = SoftwareOpusEncoder(sendBitrate)
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
-            record = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
+            record = AudioRecord(source,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
             if (!talking || token != generation || !running) return
             val sessionId = record.audioSessionId
@@ -238,7 +243,15 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
             record.startRecording()
-            log("TX baseline source=VOICE_RECOGNITION route=${record.routedDevice?.type} bitrate=$sendBitrate attenuationDb=$sendAttenuationDb gain=$sendGain")
+            if (speexDb < 0) {
+                speex = runCatching { SpeexTx(speexDb) }.getOrElse {
+                    log("TX Speex unavailable: ${it.javaClass.simpleName}")
+                    null
+                }
+            }
+            val sourceName = if (source == MediaRecorder.AudioSource.MIC) "MIC" else "VOICE_RECOGNITION"
+            log("TX Speex requestedDb=$speexDb active=${speex != null}")
+            log("TX baseline source=$sourceName route=${record.routedDevice?.type} bitrate=$sendBitrate attenuationDb=$sendAttenuationDb gain=$sendGain")
             var levelFrames = 0
             val pcm = ByteArray(1920)
             while (running && talking && token == generation) {
@@ -249,6 +262,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     filled += n
                 }
                 if (filled != pcm.size || !talking || token != generation) break
+                speex?.process(pcm)
                 val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 var peak = 0
                 var squares = 0.0
@@ -271,6 +285,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             if (talking && token == generation) log("TX microphone permission denied: ${e.javaClass.simpleName}")
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally {
+            runCatching { speex?.close() }
             runCatching { record?.stop() }
             runCatching { agc?.release() }
             runCatching { noiseSuppressor?.release() }

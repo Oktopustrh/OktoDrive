@@ -159,8 +159,13 @@ internal class TeamSpeakConnection(private val context: Context) {
     }
     fun serverUserCount(): Int? = if (fullRoster && connected()) directory.count() else null
     fun channelUserCount(): Int? = if (connected() && ownChannel != null) directory.count(ownChannel) else null
-    fun setAudioOptions(attenuationDb: Int, bitrate: Int) {
-        audio?.let { it.txAttenuationDb = attenuationDb; it.bitrate = bitrate.coerceIn(16000, 48000) }
+    fun setAudioOptions(attenuationDb: Int, bitrate: Int, useMic: Boolean, speexDb: Int) {
+        audio?.let {
+            it.txAttenuationDb = attenuationDb
+            it.bitrate = bitrate.coerceIn(16000, 48000)
+            it.txUseMic = useMic
+            it.txSpeexDb = speexDb
+        }
     }
     fun setVolume(value: Float) { audio?.gain = value }
     fun setLocalSilence(value: Boolean) { audio?.setLocalSilence(value) }
