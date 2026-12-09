@@ -27,6 +27,7 @@ internal class TeamSpeakConnection(private val context: Context) {
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
     fun pressPtt(): Boolean = audio?.press() == true
+    fun pressSilenceTest(): Boolean = audio?.press(digitalSilence = true) == true
     fun releasePtt() { audio?.release() }
     private var listDenied = true
     private val directory = ClientDirectory()
