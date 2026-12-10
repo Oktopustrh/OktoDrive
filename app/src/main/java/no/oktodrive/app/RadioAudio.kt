@@ -1,0 +1,392 @@
+package no.oktodrive.app
+
+import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
+import com.github.manevolent.ts3j.audio.Microphone
+import com.github.manevolent.ts3j.enums.CodecType
+import com.github.manevolent.ts3j.protocol.socket.client.LocalTeamspeakClientSocket
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
+
+/** Foreground-only experimental voice path, 48 kHz mono PCM. */
+internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
+    private data class Frame(val sender: Int, val data: ByteArray, val codec: CodecType, val sequence: Int, val receivedAt: Long)
+    private val incoming = ArrayBlockingQueue<Frame>(256)
+    private val outgoing = ArrayBlockingQueue<ByteArray>(8)
+    private val rx = AtomicLong()
+    private val txPayloadRate = PayloadRate("TX_HANDOFF", log)
+    private val rxPayloadRates = java.util.concurrent.ConcurrentHashMap<Int, PayloadRate>()
+    private val txEncodedRate = PayloadRate("TX_ENCODED", log)
+    @Volatile private var speaker: Pair<Int, Long>? = null
+    @Volatile var gain = 1f
+    @Volatile var autoMute = false
+    @Volatile var inWaitingRoom = false
+    private val locallyMuted = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val autoSuppressed = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val speechStarts = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val speechLast = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    fun isMuted(id: Int) = id in locallyMuted || id in autoSuppressed
+    fun setMuted(id: Int, value: Boolean) {
+        if (value) locallyMuted.add(id) else { locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+        if (value) incoming.removeIf { it.sender == id }
+        log("LOCAL_MUTE sender=$id enabled=$value")
+    }
+    fun removeUser(id: Int) { rxPayloadRates.remove(id)?.flush(); incoming.removeIf { it.sender == id }; removed.offer(id); locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+    fun clearAutoMute() { autoSuppressed.clear(); speechStarts.clear(); speechLast.clear() }
+    private fun acceptSpeech(id: Int): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val previous = speechLast.put(id, now)
+        if (previous == null || now - previous > 2000L) speechStarts[id] = now
+        if (autoMute && inWaitingRoom && now - (speechStarts[id] ?: now) >= 180000L && autoSuppressed.add(id)) {
+            log("AUTO_MUTE sender=$id continuous_ms=180000")
+        }
+        return !isMuted(id)
+    }
+    @Volatile var rxAgc = true
+    @Volatile var txUseMic = false
+    @Volatile var txSpeexDb = 0
+    @Volatile var txAttenuationDb = 0
+    @Volatile var txGainDb = 0
+    @Volatile var txEqDb = 0
+    @Volatile var bitrate = 24000
+    @Volatile private var playbackEpoch = 0
+    private val removed = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+    private var rxLevelGain = 1f
+    private var rxLevelFrames = 0
+    fun voiceStatus(): Pair<Int, Long>? = speaker
+    fun clearSpeaker() { playbackEpoch++; speaker = null; incoming.clear(); clearAutoMute() }
+    fun isTransmitting() = talking
+    private val tx = AtomicLong()
+    @Volatile private var txTrace: TxBurstTrace? = null
+    private var previousPttRelease = 0L
+    private val previousRxArrival = AtomicLong()
+    @Volatile private var running = false
+    @Volatile private var talking = false
+    @Volatile private var generation = 0
+    @Volatile private var recording: AudioRecord? = null
+    private var playbackThread: Thread? = null
+    private var captureThread: Thread? = null
+    private var client: LocalTeamspeakClientSocket? = null
+    override fun getCodec() = CodecType.OPUS_VOICE
+    @Volatile private var locallySilent = false
+    @Synchronized fun setLocalSilence(value: Boolean) {
+        if (locallySilent == value) return
+        locallySilent = value
+        if (value) {
+            release()
+            txDrainUntil = 0
+            outgoing.clear()
+        }
+        clearSpeaker()
+        log("AFK local silence=$value")
+    }
+    @Volatile private var txDrainUntil = 0L
+    private fun canDrainTx() = !locallySilent && (talking || android.os.SystemClock.elapsedRealtime() < txDrainUntil)
+    override fun isReady(): Boolean {
+        val active = running && canDrainTx()
+        // TS3J interprets false as END OF SPEECH. An empty queue during PTT is
+        // temporary starvation; provide() returning empty skips that timer tick.
+        if (!active && !talking) { txTrace?.finish(); txPayloadRate.flush() }
+        return active
+    }
+    @Synchronized override fun provide(): ByteArray {
+        if (!running || !canDrainTx()) return ByteArray(0)
+        val data = outgoing.poll() ?: run {
+            if (talking) txTrace?.emptyPoll()
+            return ByteArray(0)
+        }
+        txTrace?.provided()
+        txPayloadRate.add(data.size)
+        val n = tx.incrementAndGet()
+        if (n == 1L || n % 50 == 0L) log("TX Opus frames handed to TS3J=$n")
+        return data
+    }
+    fun attach(socket: LocalTeamspeakClientSocket) {
+        client = socket
+        running = true
+        log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
+        socket.setVoiceHandler { packet ->
+            if (running && !locallySilent && packet.codecData.isNotEmpty()) {
+                val arrival = android.os.SystemClock.elapsedRealtime()
+                if (rxPayloadRates.size < 256 || rxPayloadRates.containsKey(packet.clientId)) {
+                    rxPayloadRates.getOrPut(packet.clientId) { PayloadRate("RX sender=${packet.clientId}", log) }.add(packet.codecData.size)
+                }
+                val previous = previousRxArrival.getAndSet(arrival)
+                if (previous == 0L || arrival - previous >= 2000L)
+                    log("RX_AFTER_IDLE sender=${packet.clientId} idleMs=${if (previous == 0L) -1 else arrival - previous}")
+                speaker = packet.clientId to arrival
+                val n = rx.incrementAndGet()
+                if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
+                if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
+                if (!incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType, packet.packetId, android.os.SystemClock.elapsedRealtime()))) {
+                    incoming.poll()
+                    log("RX ingress queue overflow; oldest frame dropped")
+                    incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType, packet.packetId, android.os.SystemClock.elapsedRealtime()))
+                }
+            }
+        }
+        socket.setMicrophone(this)
+        playbackThread = Thread({
+            while (running && !Thread.currentThread().isInterrupted) {
+                play()
+                if (running) {
+                    log("RX restarting playback after decoder/track failure")
+                    try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                }
+            }
+        }, "TS-playback").apply { start() }
+    }
+    private fun format(channels: Int) = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, channels)
+    private fun play() {
+        var track: AudioTrack? = null
+        val mixer = VoiceMixer(log)
+        var epoch = playbackEpoch
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            val begin = android.os.SystemClock.elapsedRealtime()
+            val mask = AudioFormat.CHANNEL_OUT_MONO
+            track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(48000,mask,AudioFormat.ENCODING_PCM_16BIT), 5760)).setTransferMode(AudioTrack.MODE_STREAM).build()
+            check(track.state == AudioTrack.STATE_INITIALIZED)
+            // Prime with silence before play; retain one track through quiet periods.
+            track.write(ShortArray(960), 0, 960, AudioTrack.WRITE_BLOCKING)
+            track.play()
+            log("RX engine ready decoder=software-per-client startupMs=${android.os.SystemClock.elapsedRealtime()-begin} sampleRate=48000 route=${track.routedDevice?.type}")
+            var frames = 0
+            var underruns = 0
+            var previousLoop = android.os.SystemClock.elapsedRealtime()
+            var lastLagLog = 0L
+            var maxWriteUs = 0L; var maxRenderUs = 0L; var highQueue = 0; var ageHigh = 0L
+            while (running && !Thread.currentThread().isInterrupted) {
+                val loopNow = android.os.SystemClock.elapsedRealtime()
+                if (loopNow - previousLoop > 120L)
+                    log("RX_PLAYBACK_GAP elapsedMs=${loopNow - previousLoop}")
+                previousLoop = loopNow
+                var maxQueueAge = 0L
+                highQueue = maxOf(highQueue, incoming.size)
+                if (epoch != playbackEpoch) { mixer.clear(); epoch = playbackEpoch; track.pause(); track.flush(); track.play() }
+                while (true) { val id = removed.poll() ?: break; mixer.remove(id) }
+                var handled = 0
+                while (handled++ < 256) {
+                    val frame = incoming.poll() ?: break
+                    maxQueueAge = maxOf(maxQueueAge, android.os.SystemClock.elapsedRealtime() - frame.receivedAt)
+                    if (isMuted(frame.sender)) continue
+                    val channels = when(frame.codec) { CodecType.OPUS_VOICE -> 1; CodecType.OPUS_MUSIC -> 2; else -> continue }
+                    mixer.offer(frame.sender, frame.sequence, channels, frame.data, frame.receivedAt)
+                }
+                if (maxQueueAge > 120L && loopNow - lastLagLog >= 1000L) {
+                    lastLagLog = loopNow
+                    log("RX_PACKET_QUEUE_AGE maxMs=$maxQueueAge pending=${incoming.size}")
+                }
+                ageHigh = maxOf(ageHigh, maxQueueAge)
+                val renderStart = System.nanoTime()
+                val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, ::isMuted)
+                maxRenderUs = maxOf(maxRenderUs, (System.nanoTime()-renderStart)/1000)
+                val writeStart = System.nanoTime()
+                var offset = 0
+                while (running && offset < samples.size) {
+                    val n = track.write(samples, offset, samples.size-offset, AudioTrack.WRITE_BLOCKING)
+                    check(n > 0) { "AudioTrack write=$n" }; offset += n
+                }
+                maxWriteUs = maxOf(maxWriteUs, (System.nanoTime()-writeStart)/1000)
+                if (++frames % 250 == 0) {
+                    log("RX_TIMING ingressHigh=$highQueue capacity=256 maxAgeMs=$ageHigh maxRenderUs=$maxRenderUs maxWriteUs=$maxWriteUs rate=${track.sampleRate} bufferFrames=${track.bufferSizeInFrames} playbackHead=${track.playbackHeadPosition} route=${track.routedDevice?.type} threadCpuMs=${android.os.Debug.threadCpuTimeNanos()/1000000}")
+                    highQueue=0; ageHigh=0; maxRenderUs=0; maxWriteUs=0
+                    val count = track.underrunCount
+                    if (count != underruns) { log("RX AudioTrack underruns=$count previous=$underruns"); underruns = count }
+                }
+            }
+        } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}") }
+        finally { runCatching { track?.stop() }; runCatching { track?.release() } }
+    }
+    private var silenceTest = false
+    @Synchronized fun press(digitalSilence: Boolean = false): Boolean {
+        if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
+        txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
+        silenceTest = digitalSilence
+        txTrace?.finish()
+        txPayloadRate.flush(); txEncodedRate.flush()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val trace = TxBurstTrace(android.os.SystemClock::elapsedRealtime, log,
+            if (previousPttRelease == 0L) -1 else now - previousPttRelease)
+        txTrace = trace
+        val source = if (txUseMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+        val speexDb = txSpeexDb
+        captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token, source, speexDb, trace) }, "TS-capture").apply { start() }
+        log("PTT pressed")
+        return true
+    }
+    @Synchronized fun release() {
+        if (talking) {
+            previousPttRelease = android.os.SystemClock.elapsedRealtime()
+            txTrace?.released()
+        }
+        if (silenceTest) {
+            silenceTest = false
+            txDrainUntil = 0
+            outgoing.clear()
+        } else if (talking) {
+            txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
+        }
+        talking = false; generation++
+        runCatching { recording?.stop() }
+        log("PTT released; TX total=${tx.get()}")
+    }
+    private fun disableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
+        val effect = runCatching(create).getOrNull()
+        val enabled = effect?.let {
+            runCatching {
+                it.setEnabled(false)
+                it.enabled
+            }.getOrNull()
+        }
+        log("TX microphone effect $name requested=off actual=${enabled ?: "unknown"}")
+        return effect
+    }
+
+    private fun captureSilence(token: Int) {
+        val clock = android.os.SystemClock::elapsedRealtime
+        val deadline = clock() + 10_000L
+        try {
+            val encoder = SoftwareOpusEncoder(bitrate)
+            log(encoder.diagnostics())
+            val silence = ByteArray(1920)
+            log("TX digital silence test started")
+            while (running && talking && token == generation && clock() < deadline) {
+                val frameStarted = clock()
+                val bytes = encoder.encode(silence)
+                txEncodedRate.add(bytes.size)
+                synchronized(this) {
+                    if (running && talking && token == generation && clock() < deadline) {
+                        if (!outgoing.offer(bytes)) log("TX silence queue overflow; frame dropped")
+                    }
+                }
+                Thread.sleep((20L - (clock() - frameStarted)).coerceAtLeast(1L))
+            }
+        } catch (e: Exception) {
+            if (talking && token == generation) log("TX digital silence test error: ${e.message}")
+        } finally {
+            synchronized(this) { if (token == generation) release() }
+            log("TX digital silence test stopped")
+        }
+    }
+
+    private fun capture(token: Int, source: Int, speexDb: Int, trace: TxBurstTrace) {
+        var speex: SpeexTx? = null
+        var echoCanceler: AudioEffect? = null
+        var noiseSuppressor: AudioEffect? = null
+        var agc: AudioEffect? = null
+        var record: AudioRecord? = null
+        try {
+            // A single 20 ms software path avoids device-specific codec buffering and startup delay.
+            val sendBitrate = bitrate
+            val sendAttenuationDb = txAttenuationDb.coerceIn(0, 9)
+            val sendGainDb = txGainDb.coerceIn(-12, 12)
+            val sendEqDb = txEqDb
+            val processor = TxProcessor(sendGainDb - sendAttenuationDb, sendEqDb)
+            val software = SoftwareOpusEncoder(sendBitrate)
+            log(software.diagnostics())
+            log("TX encoder=software frameMs=20 tailDrainMs=200")
+            val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
+            record = AudioRecord(source,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
+            recording = record
+            if (!talking || token != generation || !running) return
+            val sessionId = record.audioSessionId
+            echoCanceler = disableMicEffect("echo cancellation") {
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sessionId) else null
+            }
+            noiseSuppressor = disableMicEffect("noise suppression") {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sessionId) else null
+            }
+            if (!talking || token != generation || !running) return
+            agc = disableMicEffect("automatic gain control") {
+                if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
+            }
+            record.startRecording()
+            log("TX capture actualSampleRate=${record.sampleRate} channels=${record.channelCount} format=${record.audioFormat} bufferFrames=${record.bufferSizeInFrames}")
+            if (speexDb < 0) {
+                speex = runCatching { SpeexTx(speexDb) }.getOrElse {
+                    log("TX Speex unavailable: ${it.javaClass.simpleName}")
+                    null
+                }
+            }
+            val sourceName = if (source == MediaRecorder.AudioSource.MIC) "MIC" else "VOICE_RECOGNITION"
+            log("TX Speex requestedDb=$speexDb active=${speex != null}")
+            log("TX baseline source=$sourceName route=${record.routedDevice?.type} bitrate=$sendBitrate attenuationDb=$sendAttenuationDb gainDb=$sendGainDb eqDb=$sendEqDb")
+            var levelFrames = 0
+            var readCalls = 0L; var readBytes = 0L; var maxReadUs = 0L; var maxEncodeUs = 0L; var maxProcessUs = 0L
+            val pcm = ByteArray(1920)
+            while (running && talking && token == generation) {
+                var filled = 0
+                while (filled < pcm.size && talking && token == generation) {
+                    val readStart = System.nanoTime()
+                    val n = record.read(pcm,filled,pcm.size-filled)
+                    maxReadUs = maxOf(maxReadUs, (System.nanoTime()-readStart)/1000)
+                    readCalls++; if (n > 0) readBytes += n
+                    if (n <= 0) throw IllegalStateException("AudioRecord read=$n")
+                    filled += n
+                }
+                if (filled != pcm.size || !talking || token != generation) break
+                trace.pcm()
+                val sampleLevel = levelFrames % 100 == 0
+                val rawLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
+                val processStart = System.nanoTime()
+                speex?.process(pcm)
+                val filteredLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
+                val clipped = processor.process(pcm)
+                maxProcessUs = maxOf(maxProcessUs, (System.nanoTime()-processStart)/1000)
+                if (sampleLevel) log("TX_STAGES raw=$rawLevel afterSpeex=$filteredLevel afterGainEq=${DiagnosticLevels.pcm16(pcm)}")
+                val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                var peak = 0
+                var squares = 0.0
+                for (i in 0 until pcm.size step 2) {
+                    val sample = samples.getShort(i).toInt()
+                    peak = maxOf(peak, kotlin.math.abs(sample))
+                    squares += sample.toDouble() * sample
+                }
+                val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
+                if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak clipped=$clipped route=${record.routedDevice?.type}")
+                val encodeStart = System.nanoTime()
+                val bytes = software.encode(pcm)
+                maxEncodeUs = maxOf(maxEncodeUs, (System.nanoTime()-encodeStart)/1000)
+                if (sampleLevel) {
+                    log("TX_TIMING reads=$readCalls readBytes=$readBytes maxReadUs=$maxReadUs maxEncodeUs=$maxEncodeUs maxProcessUs=$maxProcessUs queue=${outgoing.size} capacity=8 threadCpuMs=${android.os.Debug.threadCpuTimeNanos()/1000000}")
+                    readCalls=0; readBytes=0; maxReadUs=0; maxEncodeUs=0; maxProcessUs=0
+                }
+                txEncodedRate.add(bytes.size)
+                trace.encoded()
+                synchronized(this) {
+                    if (talking && token == generation && !outgoing.offer(bytes)) {
+                        outgoing.poll()
+                        outgoing.offer(bytes)
+                        log("TX queue overflow; oldest frame dropped")
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            if (talking && token == generation) log("TX microphone permission denied: ${e.javaClass.simpleName}")
+        } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
+        finally {
+            runCatching { speex?.close() }
+            runCatching { record?.stop() }
+            runCatching { agc?.release() }
+            runCatching { noiseSuppressor?.release() }
+            runCatching { echoCanceler?.release() }
+            runCatching { record?.release() }
+            recording = null
+            synchronized(this) { if (token == generation) { trace.released(); talking = false; txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L } }
+            txEncodedRate.flush()
+            log("Microphone stopped")
+        }
+    }
+    fun close() {
+        running = false; release(); txTrace?.finish(); txDrainUntil = 0; outgoing.clear(); incoming.clear()
+        client?.setVoiceHandler(null); client?.setMicrophone(null)
+        txPayloadRate.flush(); txEncodedRate.flush(); rxPayloadRates.values.forEach { it.flush() }; rxPayloadRates.clear()
+        playbackThread?.interrupt(); log("Audio closed RX=${rx.get()} TX=${tx.get()}")
+    }
+}

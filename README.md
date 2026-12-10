@@ -20,3 +20,7 @@ Initial project scaffold. No working audio client yet.
 Open in Android Studio with JDK 17 and Android SDK 35, or build in GitHub Actions.
 
 Do not commit server passwords, credentials or signing keys.
+
+## TS 0.2.7 diagnostic pilot
+
+Dark UI, test name suffix, encrypted local password fallback, persistent rolling logs and five-minute local checkpoints. Public CI artifacts contain no server password. Remote log ingestion and OktoAccess server-side name matching are not yet configured.

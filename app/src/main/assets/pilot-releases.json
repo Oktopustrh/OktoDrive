@@ -1,0 +1,42 @@
+[
+  {
+    "versionCode": 1056,
+    "versionName": "0.3.26",
+    "notes": "• TX-forsterkning fra −12 til +12 dB.\n• To valg for varmere sendelyd med mindre diskant.\n• Standard: 0 dB og EQ av."
+  },
+  {
+    "versionCode": 1057,
+    "versionName": "0.3.27",
+    "notes": "• Krasjrapporter fra hele appen lagres og hentes inn i loggen ved neste oppstart.\n• Bedre rapportering av krasj i innebygd kode på eldre radioer.\n• Brå stopp uten kjent årsak registreres også."
+  },
+  {
+    "versionCode": 1058,
+    "versionName": "0.3.28",
+    "notes": "• Automatisk servertilkobling er et eget, varig valg og er på som standard.\n• Automatisk oppstartstilkobling prøver igjen ved midlertidige nettfeil når automatisk reconnect er på.\n• Oppdateringsvarselet viser nå hva som er nytt.\n• Appen legger ikke lenger «(Test)» til navnet.\n• Lydbehandlingen er uendret fra 0.3.27."
+  },
+  {
+    "versionCode": 1059,
+    "versionName": "0.3.29",
+    "notes": "• Rettet falsk taleslutt hvis sendekøen blir kortvarig tom mens PTT holdes inne.\n• Nytt, valgbart hvilevern holder CPU og støttet Wi-Fi klare mens radioen er tilkoblet. Kan øke strømforbruket.\n• Mer presis logging av første lydramme, sendekø og forsinkelser etter stillhet.\n• Dette er en pilotretting som må prøves på fysisk radio; problemet etter stillhet er ikke bekreftet løst."
+  },
+  {
+    "versionCode": 1060,
+    "versionName": "0.3.30",
+    "notes": "• Mer skånsom håndtering av full mottakskø: behold allerede køet tale.\n• Full sendekø slipper eldste ramme for å begrense forsinkelse.\n• Logg inkluderer produsent, modell, Android- og appversjon.\n• Lydinnstillinger uendret. Krever praktisk test."
+  },
+  {
+    "versionCode": 1061,
+    "versionName": "0.3.31",
+    "notes": "• Utvidet teknisk logging av faktisk kodet lydmengde ved sending og mottak per taler.\n• Registrerer pakkestørrelser, mottakskøtap, duplikater og mikrofonens samplingsfrekvens.\n• Ingen endringer i lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Første diagnostikktrinn; ytterligere målinger gjenstår."
+  },
+  {
+    "versionCode": 1062,
+    "versionName": "0.3.32",
+    "notes": "• Utvidet teknisk diagnostikk for nettverk, signal der tilgjengelig, CPU, minne, batteri og temperatur.\n• Måler appens nettverkstrafikk, lydnivå gjennom behandling, køer, tidsbruk og kodekinnstillinger.\n• Ingen endring av lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Enkelte målinger er enhetsavhengige; videre verifisering kreves."
+  },
+  {
+    "versionCode": 1063,
+    "versionName": "0.3.33",
+    "notes": "• Merk feil med lokal tidsmarkering og grønn bekreftelse i fire sekunder.\n• TX-lyd og Merk feil kan vises eller skjules separat.\n• Kompakt fastmontert layout; håndholdt og mobil beholder høyde.\n• Lydmotoren er uendret."
+  }
+]
