@@ -37,6 +37,7 @@ internal object DiagnosticJournal {
         }
     }
     private val markerTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private val scheduledIssueWindows = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun markIssue(context: Context, name: String, complete: (Boolean) -> Unit) {
         val app = context.applicationContext
         val at = System.currentTimeMillis()
@@ -47,7 +48,7 @@ internal object DiagnosticJournal {
     fun markPeerIssue(context: Context, id: String, at: Long, complete: (Boolean) -> Unit) {
         val now = System.currentTimeMillis()
         if (!Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}").matches(id) ||
-            at !in (now - 120000L)..(now + 5000L)) {
+            at !in (now - 120000L)..(now + 5000L) || scheduledIssueWindows.size >= 32) {
             complete(false)
             return
         }
@@ -60,6 +61,12 @@ internal object DiagnosticJournal {
             val existing = marker.exists()
             if (existing) {
                 complete(true)
+                val text = runCatching { marker.readText() }.getOrNull()
+                val storedAt = text?.substringBefore(' ')?.let {
+                    runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+                }
+                if (storedAt != null) scheduleIssueWindow(app, id, storedAt,
+                    text.orEmpty().substringAfter(" role=", role).substringBefore(' '))
                 return@execute
             }
             val mono = android.os.SystemClock.elapsedRealtime()
@@ -75,14 +82,24 @@ internal object DiagnosticJournal {
                 write(app, "ISSUE_MARK id=$id role=$role markedUtc=${Instant.ofEpochMilli(at)} markedMonoMs=$mono")
                 if (coordinate) RadioService.session?.client?.coordinateDiagnosticIssue(id, at)
                 requestUpload(app)
-                val delay = (at + 60000L - System.currentTimeMillis()).coerceIn(0L, 120000L)
-                markerTimer.schedule({
+                scheduleIssueWindow(app, id, at, role)
+            }
+        }
+    }
+    private fun scheduleIssueWindow(app: Context, id: String, at: Long, role: String) {
+        if (File(app.noBackupFilesDir, "issue-window-$id.log").exists() || !scheduledIssueWindows.add(id)) return
+        val delay = (at + 60000L - System.currentTimeMillis()).coerceIn(0L, 120000L)
+        markerTimer.schedule({
+            worker.execute {
+                try {
                     saveIssueWindow(app, id, at)
                     write(app, "ISSUE_WINDOW_END id=$id role=$role markedUtc=${Instant.ofEpochMilli(at)}")
                     requestUpload(app)
-                }, delay, TimeUnit.MILLISECONDS)
+                } finally {
+                    scheduledIssueWindows.remove(id)
+                }
             }
-        }
+        }, delay, TimeUnit.MILLISECONDS)
     }
     // Capture the actual rolling journal window independently of ordinary remote upload.
     private fun saveIssueWindow(app: Context, id: String, at: Long) {
@@ -127,6 +144,7 @@ internal object DiagnosticJournal {
         if (crashInstalled) return
         crashInstalled = true
         val app = context.applicationContext
+        recoverIssueWindows(app)
         CrashReports.start(app, processSession)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -148,6 +166,17 @@ internal object DiagnosticJournal {
         worker.execute {
             runCatching { CrashReports.recover(app) }
             RemoteDiagnostics.request(app)
+        }
+    }
+    private fun recoverIssueWindows(app: Context) {
+        app.noBackupFilesDir.listFiles { file ->
+            file.name.startsWith("issue-marker-") && file.name.endsWith(".log")
+        }?.forEach { marker ->
+            val text = runCatching { marker.readText() }.getOrNull() ?: return@forEach
+            val id = marker.name.removePrefix("issue-marker-").removeSuffix(".log")
+            val role = text.substringAfter(" role=", "recovered ").substringBefore(' ')
+            val at = runCatching { Instant.parse(text.substringBefore(' ')).toEpochMilli() }.getOrNull()
+            if (at != null) scheduleIssueWindow(app, id, at, role)
         }
     }
     internal fun persistRecovered(context: Context, text: String): Boolean = runCatching {

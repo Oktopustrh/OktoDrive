@@ -45,13 +45,18 @@ internal class TeamSpeakConnection(private val context: Context) {
         if (!connected()) return
         diagnosticPeers.begin(id, channel, android.os.SystemClock.elapsedRealtime())
         val message = DiagnosticPeerProtocol.request(DiagnosticPeerRequest(id, markedAt, channel))
+        val receivers = eventLocations.filterValues { it == channel }.keys
+            .filterNot { it == socket?.clientId }.sorted()
         worker.execute {
             if (!closing) {
-                command("DIAGNOSTIC_EVENT") {
-                    val active = requireConnected()
-                    if ((ownChannel ?: eventLocations[active.clientId]) == channel)
-                        active.sendChannelMessage(channel, message)
-                }.onFailure { note("DIAGNOSTIC_COORDINATION send failed type=${it.javaClass.simpleName}") }
+                receivers.forEach { receiver ->
+                    if (closing) return@forEach
+                    command("DIAGNOSTIC_EVENT receiver=$receiver") {
+                        val active = requireConnected()
+                        if ((ownChannel ?: eventLocations[active.clientId]) == channel)
+                            active.sendPrivateMessage(receiver, message)
+                    }.onFailure { note("DIAGNOSTIC_COORDINATION send failed type=${it.javaClass.simpleName}") }
+                }
             }
         }
         watchdog.schedule({
@@ -368,7 +373,7 @@ internal class TeamSpeakConnection(private val context: Context) {
                         when (parsed) {
                             is DiagnosticPeerMessage.Request -> {
                                 val channel = ownChannel ?: eventLocations[client.clientId] ?: return
-                                if (e.map["targetmode"] != "2" || e.map["target"]?.toIntOrNull() != channel ||
+                                if (e.map["targetmode"] != "1" || e.map["target"]?.toIntOrNull() != client.clientId ||
                                     parsed.event.channelId != channel ||
                                     eventLocations[e.invokerId]?.takeIf { it == channel } == null ||
                                     !RemoteDiagnostics.eligibleSynchronizedReceiver(context)
