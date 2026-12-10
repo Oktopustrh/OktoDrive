@@ -224,7 +224,7 @@ internal object RemoteDiagnostics {
                     val remaining = File(c.noBackupFilesDir, "remote-active.tmp")
                     remaining.writeText(all.substring(end))
                     check(remaining.renameTo(f)) { "Cannot rotate diagnostic queue" }
-                    p.edit().remove("issue_source").remove("issue_offset").apply()
+                    p.edit().remove("staged_issue").apply()
                 } else {
                     val window = c.noBackupFilesDir.listFiles { file ->
                         file.isFile && file.name.startsWith("issue-window-") && file.name.endsWith(".log")
@@ -239,8 +239,11 @@ internal object RemoteDiagnostics {
                     }
                     var end = minOf(BATCH_LIMIT, all.length - offset) + offset
                     if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= offset }?.plus(1) ?: end
-                    out.writeText(all.substring(offset, end))
-                    p.edit().putString("issue_source", window.name).putInt("issue_offset", end).apply()
+                    val eventId = window.name.removePrefix("issue-window-").removeSuffix(".log")
+                    out.writeText("SYNCHRONIZED_DIAGNOSTIC id=$eventId offset=$offset\n" +
+                        all.substring(offset, end))
+                    p.edit().putString("issue_source", window.name).putInt("issue_offset", end)
+                        .putBoolean("staged_issue", true).apply()
                 }
             }
             out.readText()
@@ -255,7 +258,7 @@ internal object RemoteDiagnostics {
             require(ack.optBoolean("ok") && ack.optString("batch") == id)
             synchronized(lock) {
                 staged(c).delete()
-                val source = p.getString("issue_source", null)
+                val source = p.getString("issue_source", null).takeIf { p.getBoolean("staged_issue", false) }
                 if (source != null) {
                     val file = File(c.noBackupFilesDir, source)
                     if (!file.exists() || p.getInt("issue_offset", 0) >= runCatching { file.readText().length }.getOrDefault(0)) {
@@ -263,6 +266,7 @@ internal object RemoteDiagnostics {
                         p.edit().remove("issue_source").remove("issue_offset").commit()
                     }
                 }
+                p.edit().remove("staged_issue").apply()
             }
             p.edit().putBoolean("approved", true).putLong("last_ack", System.currentTimeMillis())
                 .putString("status", "Mottakerserver har bekreftet loggpakken").apply()
@@ -319,7 +323,7 @@ internal object RemoteDiagnostics {
                 .remove("status").remove("dropped").remove("approved").remove("last_ack").commit()
             active(c).delete()
             staged(c).delete()
-            prefs(c).edit().remove("issue_source").remove("issue_offset").commit()
+            prefs(c).edit().remove("issue_source").remove("issue_offset").remove("staged_issue").commit()
         }
     }
 }
