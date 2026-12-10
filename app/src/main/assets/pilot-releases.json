@@ -38,5 +38,10 @@
     "versionCode": 1063,
     "versionName": "0.3.33",
     "notes": "• Merk feil med lokal tidsmarkering og grønn bekreftelse i fire sekunder.\n• TX-lyd og Merk feil kan vises eller skjules separat.\n• Kompakt fastmontert layout; håndholdt og mobil beholder høyde.\n• Lydmotoren er uendret."
+  },
+  {
+    "versionCode": 1064,
+    "versionName": "0.3.34",
+    "notes": "• Merk feil lagrer en begrenset lokal tidsvindu på 60 sekunder før og etter hendelsen, også når opplasting er slått av.\n• Opptil fem samtykkende og godkjente radioer i samme kanal kan bekrefte samme hendelses-ID uten å blokkere tale eller PTT.\n• Ny numerisk TS3J UDP-diagnostikk: byte, sekvensavvik, jitter, kø og feil — uten lydinnhold eller nettverksadresser.\n• Lydbehandling og protocolfunksjon er uendret; praktisk felttesting gjenstår."
   }
 ]

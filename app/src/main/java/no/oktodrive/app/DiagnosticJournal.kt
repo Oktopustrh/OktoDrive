@@ -18,6 +18,8 @@ internal object DiagnosticJournal {
         })
     private val processSession = java.util.UUID.randomUUID().toString()
     private const val LIMIT = 2_000_000L
+    private const val ISSUE_LIMIT = 8_000_000L
+    private const val ISSUE_FILES = 8
     fun write(context: Context, message: String) {
         val app = context.applicationContext
         val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=${android.os.SystemClock.elapsedRealtime()} " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
@@ -38,26 +40,47 @@ internal object DiagnosticJournal {
     fun markIssue(context: Context, name: String, complete: (Boolean) -> Unit) {
         val app = context.applicationContext
         val at = System.currentTimeMillis()
-        val mono = android.os.SystemClock.elapsedRealtime()
         val id = java.util.UUID.randomUUID().toString()
         val safeName = name.replace(Regex("[\\r\\n]"), " ").take(80)
-        val line = "${Instant.ofEpochMilli(at)} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=$mono ISSUE_MARK id=$id name=$safeName model=${android.os.Build.MODEL} windowBeforeMs=60000 windowAfterMs=60000\n"
+        captureIssue(app, id, at, safeName, "origin", coordinate = true, complete = complete)
+    }
+    fun markPeerIssue(context: Context, id: String, at: Long, complete: (Boolean) -> Unit) {
+        val now = System.currentTimeMillis()
+        if (!Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}").matches(id) ||
+            at !in (now - 120000L)..(now + 5000L)) {
+            complete(false)
+            return
+        }
+        captureIssue(context.applicationContext, id, at, "", "receiver", false, complete)
+    }
+    private fun captureIssue(app: Context, id: String, at: Long, safeName: String,
+                             role: String, coordinate: Boolean, complete: (Boolean) -> Unit) {
         markerTimer.execute {
+            val marker = File(app.noBackupFilesDir, "issue-marker-$id.log")
+            val existing = marker.exists()
+            if (existing) {
+                complete(true)
+                return@execute
+            }
+            val mono = android.os.SystemClock.elapsedRealtime()
+            val line = "${Instant.ofEpochMilli(at)} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=$mono ISSUE_MARK id=$id role=$role${if (safeName.isEmpty()) "" else " name=$safeName"} model=${android.os.Build.MODEL} windowBeforeMs=60000 windowAfterMs=60000\n"
             val saved = runCatching {
-                val f = File(app.noBackupFilesDir, "issue-marker-$id.log")
-                FileOutputStream(f).use { it.write(line.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+                FileOutputStream(marker).use { it.write(line.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+                pruneIssueStorage(app)
                 true
             }.getOrDefault(false)
             complete(saved)
             if (saved) {
                 runCatching { RemoteDiagnostics.append(app, line, critical = true) }
-                write(app, "ISSUE_MARK id=$id markedUtc=${Instant.ofEpochMilli(at)} markedMonoMs=$mono")
+                write(app, "ISSUE_MARK id=$id role=$role markedUtc=${Instant.ofEpochMilli(at)} markedMonoMs=$mono")
+                if (coordinate) RadioService.session?.client?.coordinateDiagnosticIssue(id, at)
                 requestUpload(app)
+                val delay = (at + 60000L - System.currentTimeMillis()).coerceIn(0L, 120000L)
                 markerTimer.schedule({
                     saveIssueWindow(app, id, at)
-                    write(app, "ISSUE_WINDOW_END id=$id markedUtc=${Instant.ofEpochMilli(at)}")
+                    write(app, "ISSUE_WINDOW_END id=$id role=$role markedUtc=${Instant.ofEpochMilli(at)}")
                     requestUpload(app)
-                }, 60, TimeUnit.SECONDS)
+                }, delay, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -77,11 +100,22 @@ internal object DiagnosticJournal {
                 it.fd.sync()
             }
             check(temporary.renameTo(destination))
+            pruneIssueStorage(app)
             write(app, "ISSUE_WINDOW_SAVED id=$id bytes=${destination.length()} from=${Instant.ofEpochMilli(first)} to=${Instant.ofEpochMilli(last)}")
         }.onFailure {
             temporary.delete()
             write(app, "ISSUE_WINDOW_FAILED id=$id type=${it.javaClass.simpleName}")
         }
+    }
+    private fun pruneIssueStorage(app: Context) {
+        fun prune(prefix: String, suffix: String) {
+            val files = app.noBackupFilesDir.listFiles { file ->
+                file.name.startsWith(prefix) && file.name.endsWith(suffix)
+            }?.toList().orEmpty()
+            DiagnosticIssueRetention.prune(files, ISSUE_FILES, ISSUE_LIMIT)
+        }
+        prune("issue-marker-", ".log")
+        prune("issue-window-", ".log")
     }
     fun counters(): String = "journalQueue=${worker.queue.size} journalCapacity=4096 journalDiscarded=${discarded.get()} journalWriteFailures=${failures.get()}"
     // Queue upload after all preceding journal writes, not before them.

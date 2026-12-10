@@ -3,7 +3,7 @@ android {
     namespace = "no.oktodrive.app"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1063; versionName = "0.3.33"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "no.oktodrive.ts"; minSdk = 24; targetSdk = 35; versionCode = 1064; versionName = "0.3.34"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     ndkVersion = "27.0.12077973"
     externalNativeBuild {
         cmake {
