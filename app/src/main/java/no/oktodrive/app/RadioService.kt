@@ -13,6 +13,7 @@ import android.os.Build
 internal class RadioService : Service() {
     private val volumeHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var lastVolume: String? = null
+    private var systemProbe: SystemDiagnostics? = null
     private lateinit var powerProtection: RadioPowerProtection
     override fun onCreate() {
         super.onCreate()
@@ -61,6 +62,7 @@ internal class RadioService : Service() {
             .setOngoing(true)
             .build())
         RemoteDiagnostics.start(this)
+        if (systemProbe == null) systemProbe = SystemDiagnostics(this).also { it.start() }
         volumeHandler.removeCallbacks(volumeTick)
         volumeHandler.post(volumeTick)
         return START_NOT_STICKY
@@ -68,6 +70,7 @@ internal class RadioService : Service() {
 
     override fun onDestroy() {
         volumeHandler.removeCallbacks(volumeTick)
+        systemProbe?.close(); systemProbe=null
         powerProtection.close()
         val current = session
         session = null

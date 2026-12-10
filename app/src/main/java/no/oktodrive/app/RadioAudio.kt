@@ -89,7 +89,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         val active = running && canDrainTx()
         // TS3J interprets false as END OF SPEECH. An empty queue during PTT is
         // temporary starvation; provide() returning empty skips that timer tick.
-        if (!active && !talking) txTrace?.finish()
+        if (!active && !talking) { txTrace?.finish(); txPayloadRate.flush() }
         return active
     }
     @Synchronized override fun provide(): ByteArray {
@@ -160,12 +160,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             var underruns = 0
             var previousLoop = android.os.SystemClock.elapsedRealtime()
             var lastLagLog = 0L
+            var maxWriteUs = 0L; var maxRenderUs = 0L; var highQueue = 0; var ageHigh = 0L
             while (running && !Thread.currentThread().isInterrupted) {
                 val loopNow = android.os.SystemClock.elapsedRealtime()
                 if (loopNow - previousLoop > 120L)
                     log("RX_PLAYBACK_GAP elapsedMs=${loopNow - previousLoop}")
                 previousLoop = loopNow
                 var maxQueueAge = 0L
+                highQueue = maxOf(highQueue, incoming.size)
                 if (epoch != playbackEpoch) { mixer.clear(); epoch = playbackEpoch; track.pause(); track.flush(); track.play() }
                 while (true) { val id = removed.poll() ?: break; mixer.remove(id) }
                 var handled = 0
@@ -180,13 +182,20 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     lastLagLog = loopNow
                     log("RX_PACKET_QUEUE_AGE maxMs=$maxQueueAge pending=${incoming.size}")
                 }
+                ageHigh = maxOf(ageHigh, maxQueueAge)
+                val renderStart = System.nanoTime()
                 val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, ::isMuted)
+                maxRenderUs = maxOf(maxRenderUs, (System.nanoTime()-renderStart)/1000)
+                val writeStart = System.nanoTime()
                 var offset = 0
                 while (running && offset < samples.size) {
                     val n = track.write(samples, offset, samples.size-offset, AudioTrack.WRITE_BLOCKING)
                     check(n > 0) { "AudioTrack write=$n" }; offset += n
                 }
+                maxWriteUs = maxOf(maxWriteUs, (System.nanoTime()-writeStart)/1000)
                 if (++frames % 250 == 0) {
+                    log("RX_TIMING ingressHigh=$highQueue capacity=256 maxAgeMs=$ageHigh maxRenderUs=$maxRenderUs maxWriteUs=$maxWriteUs rate=${track.sampleRate} bufferFrames=${track.bufferSizeInFrames} playbackHead=${track.playbackHeadPosition} route=${track.routedDevice?.type} threadCpuMs=${android.os.Debug.threadCpuTimeNanos()/1000000}")
+                    highQueue=0; ageHigh=0; maxRenderUs=0; maxWriteUs=0
                     val count = track.underrunCount
                     if (count != underruns) { log("RX AudioTrack underruns=$count previous=$underruns"); underruns = count }
                 }
@@ -244,11 +253,13 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         val deadline = clock() + 10_000L
         try {
             val encoder = SoftwareOpusEncoder(bitrate)
+            log(encoder.diagnostics())
             val silence = ByteArray(1920)
             log("TX digital silence test started")
             while (running && talking && token == generation && clock() < deadline) {
                 val frameStarted = clock()
                 val bytes = encoder.encode(silence)
+                txEncodedRate.add(bytes.size)
                 synchronized(this) {
                     if (running && talking && token == generation && clock() < deadline) {
                         if (!outgoing.offer(bytes)) log("TX silence queue overflow; frame dropped")
@@ -278,6 +289,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             val sendEqDb = txEqDb
             val processor = TxProcessor(sendGainDb - sendAttenuationDb, sendEqDb)
             val software = SoftwareOpusEncoder(sendBitrate)
+            log(software.diagnostics())
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(source,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
@@ -306,18 +318,28 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             log("TX Speex requestedDb=$speexDb active=${speex != null}")
             log("TX baseline source=$sourceName route=${record.routedDevice?.type} bitrate=$sendBitrate attenuationDb=$sendAttenuationDb gainDb=$sendGainDb eqDb=$sendEqDb")
             var levelFrames = 0
+            var readCalls = 0L; var readBytes = 0L; var maxReadUs = 0L; var maxEncodeUs = 0L; var maxProcessUs = 0L
             val pcm = ByteArray(1920)
             while (running && talking && token == generation) {
                 var filled = 0
                 while (filled < pcm.size && talking && token == generation) {
+                    val readStart = System.nanoTime()
                     val n = record.read(pcm,filled,pcm.size-filled)
+                    maxReadUs = maxOf(maxReadUs, (System.nanoTime()-readStart)/1000)
+                    readCalls++; if (n > 0) readBytes += n
                     if (n <= 0) throw IllegalStateException("AudioRecord read=$n")
                     filled += n
                 }
                 if (filled != pcm.size || !talking || token != generation) break
                 trace.pcm()
+                val sampleLevel = levelFrames % 100 == 0
+                val rawLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
+                val processStart = System.nanoTime()
                 speex?.process(pcm)
+                val filteredLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
                 val clipped = processor.process(pcm)
+                maxProcessUs = maxOf(maxProcessUs, (System.nanoTime()-processStart)/1000)
+                if (sampleLevel) log("TX_STAGES raw=$rawLevel afterSpeex=$filteredLevel afterGainEq=${DiagnosticLevels.pcm16(pcm)}")
                 val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 var peak = 0
                 var squares = 0.0
@@ -328,7 +350,13 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 }
                 val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
                 if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak clipped=$clipped route=${record.routedDevice?.type}")
+                val encodeStart = System.nanoTime()
                 val bytes = software.encode(pcm)
+                maxEncodeUs = maxOf(maxEncodeUs, (System.nanoTime()-encodeStart)/1000)
+                if (sampleLevel) {
+                    log("TX_TIMING reads=$readCalls readBytes=$readBytes maxReadUs=$maxReadUs maxEncodeUs=$maxEncodeUs maxProcessUs=$maxProcessUs queue=${outgoing.size} capacity=8 threadCpuMs=${android.os.Debug.threadCpuTimeNanos()/1000000}")
+                    readCalls=0; readBytes=0; maxReadUs=0; maxEncodeUs=0; maxProcessUs=0
+                }
                 txEncodedRate.add(bytes.size)
                 trace.encoded()
                 synchronized(this) {
