@@ -22,6 +22,8 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         var lost = 0L
         var late = 0L
         var received = 0L
+        var overflow = 0L
+        var duplicates = 0L
     }
     private val streams = LinkedHashMap<Int, Stream>()
     var activeSpeakers = 0; private set
@@ -54,11 +56,12 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         if (s.packets.size >= 12 && !s.packets.containsKey(seq)) {
             // Preserve queued speech rather than discarding the entire burst.
             // Drop only the newest arrival when the bounded jitter buffer is full.
+            s.overflow++
             log("RX queue overflow sender=$id; newest packet dropped")
             return
         }
-        s.packets.putIfAbsent(seq, bytes)
-        if (s.received % 250L == 0L) log("RX stats sender=$id packets=${s.received} lost=${s.lost} late=${s.late} jitterMs=${s.jitter.toInt()} queue=${s.packets.size}")
+        if (s.packets.putIfAbsent(seq, bytes) != null) s.duplicates++
+        if (s.received % 250L == 0L) log("RX stats sender=$id packets=${s.received} lost=${s.lost} late=${s.late} jitterMs=${s.jitter.toInt()} queue=${s.packets.size} overflow=${s.overflow} duplicates=${s.duplicates}")
     }
     /** Always returns 20ms mono. Stereo clients are downmixed before summation. */
     fun render(now: Long, gain: Float, agc: Boolean, muted: (Int) -> Boolean = { false }): ShortArray {
