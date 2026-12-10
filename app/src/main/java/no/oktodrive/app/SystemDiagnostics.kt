@@ -24,6 +24,9 @@ internal class SystemDiagnostics(private val context: Context) {
     private fun safe(block: () -> Any?): String = runCatching { block()?.toString() ?: "unavailable" }.getOrDefault("unavailable")
     fun start() { worker.scheduleWithFixedDelay({ runCatching { sample() }.onFailure { DiagnosticJournal.write(context,"SYSTEM_DIAG error=${it.javaClass.simpleName}") } },0,10,TimeUnit.SECONDS) }
     fun close() { worker.shutdownNow() }
+    // Called only after a runtime permission check; safe() also handles revoked permission.
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun readDataNetworkType(tm: TelephonyManager): Int = tm.dataNetworkType
     private fun sample() {
         val t=SystemClock.elapsedRealtime(); val cpu=android.os.Process.getElapsedCpuTime()
         val uid=android.os.Process.myUid(); val tx=TrafficStats.getUidTxBytes(uid); val rx=TrafficStats.getUidRxBytes(uid)
@@ -44,7 +47,9 @@ internal class SystemDiagnostics(private val context: Context) {
         val caps=cm.getNetworkCapabilities(cm.activeNetwork)
         val transport=when { caps==null -> "none"; caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->"wifi"; caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->"cellular"; caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)->"ethernet"; else->"other" }
         val tm=context.getSystemService(TelephonyManager::class.java)
-        val rat=safe { if(Build.VERSION.SDK_INT>=24) tm.dataNetworkType else null }
+        val phonePermission = context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val basicPermission = Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission("android.permission.READ_BASIC_PHONE_STATE") == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val rat=safe { if(phonePermission || basicPermission) readDataNetworkType(tm) else null }
         val signal=if(Build.VERSION.SDK_INT>=28) safe { tm.signalStrength?.level } else "unavailable"
         val dbm=if(Build.VERSION.SDK_INT>=29) safe { tm.signalStrength?.cellSignalStrengths?.joinToString(",") { it.dbm.toString() } } else "unavailable"
         val capSignal=if(Build.VERSION.SDK_INT>=29) safe { caps?.signalStrength?.takeIf { it!=Int.MIN_VALUE } } else "unavailable"
