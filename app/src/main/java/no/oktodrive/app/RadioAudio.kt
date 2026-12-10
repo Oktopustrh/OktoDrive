@@ -17,6 +17,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val incoming = ArrayBlockingQueue<Frame>(256)
     private val outgoing = ArrayBlockingQueue<ByteArray>(8)
     private val rx = AtomicLong()
+    private val txPayloadRate = PayloadRate("TX_HANDOFF", log)
+    private val rxPayloadRates = java.util.concurrent.ConcurrentHashMap<Int, PayloadRate>()
+    private val txEncodedRate = PayloadRate("TX_ENCODED", log)
     @Volatile private var speaker: Pair<Int, Long>? = null
     @Volatile var gain = 1f
     @Volatile var autoMute = false
@@ -31,7 +34,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         if (value) incoming.removeIf { it.sender == id }
         log("LOCAL_MUTE sender=$id enabled=$value")
     }
-    fun removeUser(id: Int) { incoming.removeIf { it.sender == id }; removed.offer(id); locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+    fun removeUser(id: Int) { rxPayloadRates.remove(id)?.flush(); incoming.removeIf { it.sender == id }; removed.offer(id); locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
     fun clearAutoMute() { autoSuppressed.clear(); speechStarts.clear(); speechLast.clear() }
     private fun acceptSpeech(id: Int): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -96,6 +99,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             return ByteArray(0)
         }
         txTrace?.provided()
+        txPayloadRate.add(data.size)
         val n = tx.incrementAndGet()
         if (n == 1L || n % 50 == 0L) log("TX Opus frames handed to TS3J=$n")
         return data
@@ -107,6 +111,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         socket.setVoiceHandler { packet ->
             if (running && !locallySilent && packet.codecData.isNotEmpty()) {
                 val arrival = android.os.SystemClock.elapsedRealtime()
+                if (rxPayloadRates.size < 256 || rxPayloadRates.containsKey(packet.clientId)) {
+                    rxPayloadRates.getOrPut(packet.clientId) { PayloadRate("RX sender=${packet.clientId}", log) }.add(packet.codecData.size)
+                }
                 val previous = previousRxArrival.getAndSet(arrival)
                 if (previous == 0L || arrival - previous >= 2000L)
                     log("RX_AFTER_IDLE sender=${packet.clientId} idleMs=${if (previous == 0L) -1 else arrival - previous}")
@@ -116,6 +123,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
                 if (!incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType, packet.packetId, android.os.SystemClock.elapsedRealtime()))) {
                     incoming.poll()
+                    log("RX ingress queue overflow; oldest frame dropped")
                     incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType, packet.packetId, android.os.SystemClock.elapsedRealtime()))
                 }
             }
@@ -192,6 +200,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
         silenceTest = digitalSilence
         txTrace?.finish()
+        txPayloadRate.flush(); txEncodedRate.flush()
         val now = android.os.SystemClock.elapsedRealtime()
         val trace = TxBurstTrace(android.os.SystemClock::elapsedRealtime, log,
             if (previousPttRelease == 0L) -1 else now - previousPttRelease)
@@ -286,6 +295,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
             record.startRecording()
+            log("TX capture actualSampleRate=${record.sampleRate} channels=${record.channelCount} format=${record.audioFormat} bufferFrames=${record.bufferSizeInFrames}")
             if (speexDb < 0) {
                 speex = runCatching { SpeexTx(speexDb) }.getOrElse {
                     log("TX Speex unavailable: ${it.javaClass.simpleName}")
@@ -319,6 +329,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
                 if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak clipped=$clipped route=${record.routedDevice?.type}")
                 val bytes = software.encode(pcm)
+                txEncodedRate.add(bytes.size)
                 trace.encoded()
                 synchronized(this) {
                     if (talking && token == generation && !outgoing.offer(bytes)) {
@@ -340,12 +351,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             runCatching { record?.release() }
             recording = null
             synchronized(this) { if (token == generation) { trace.released(); talking = false; txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L } }
+            txEncodedRate.flush()
             log("Microphone stopped")
         }
     }
     fun close() {
         running = false; release(); txTrace?.finish(); txDrainUntil = 0; outgoing.clear(); incoming.clear()
         client?.setVoiceHandler(null); client?.setMicrophone(null)
+        txPayloadRate.flush(); txEncodedRate.flush(); rxPayloadRates.values.forEach { it.flush() }; rxPayloadRates.clear()
         playbackThread?.interrupt(); log("Audio closed RX=${rx.get()} TX=${tx.get()}")
     }
 }
