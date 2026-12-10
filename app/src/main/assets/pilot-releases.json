@@ -23,5 +23,10 @@
     "versionCode": 1060,
     "versionName": "0.3.30",
     "notes": "• Mer skånsom håndtering av full mottakskø: behold allerede køet tale.\n• Full sendekø slipper eldste ramme for å begrense forsinkelse.\n• Logg inkluderer produsent, modell, Android- og appversjon.\n• Lydinnstillinger uendret. Krever praktisk test."
+  },
+  {
+    "versionCode": 1061,
+    "versionName": "0.3.31",
+    "notes": "• Utvidet teknisk logging av faktisk kodet lydmengde ved sending og mottak per taler.\n• Registrerer pakkestørrelser, mottakskøtap, duplikater og mikrofonens samplingsfrekvens.\n• Ingen endringer i lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Første diagnostikktrinn; ytterligere målinger gjenstår."
   }
 ]
