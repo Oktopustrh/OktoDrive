@@ -40,9 +40,14 @@ internal object RemoteDiagnostics {
     }.getOrDefault(false)
     private fun allowed(c: Context): Boolean {
         val p = prefs(c)
-        return if (p.contains("consent")) p.getBoolean("consent", false)
-        else p.getString("url", "") == BuildConfig.LOG_ENDPOINT && p.contains("token")
+        return DiagnosticUploadPolicy.enabled(
+            if (p.contains("consent")) p.getBoolean("consent", false) else null,
+            p.getString("url", "") == BuildConfig.LOG_ENDPOINT,
+            p.contains("token")
+        )
     }
+    fun eligibleSynchronizedReceiver(c: Context): Boolean =
+        DiagnosticUploadPolicy.eligibleReceiver(allowed(c), prefs(c).getBoolean("approved", false))
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey("oktodrive-log-token", null) as? SecretKey)?.let { return it }
@@ -210,15 +215,33 @@ internal object RemoteDiagnostics {
                     f.appendText("REMOTE QUEUE overflow dropped=" + dropped + "\n")
                     p.edit().remove("dropped").commit()
                 }
-                if (!f.exists() || f.length() == 0L) return
-                val all = f.readText()
-                var end = minOf(BATCH_LIMIT, all.length)
-                if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= 0 }?.plus(1) ?: end
-                // Stage before truncating active: retries use the same content hash.
-                out.writeText(all.substring(0, end))
-                val remaining = File(c.noBackupFilesDir, "remote-active.tmp")
-                remaining.writeText(all.substring(end))
-                check(remaining.renameTo(f)) { "Cannot rotate diagnostic queue" }
+                if (f.exists() && f.length() > 0L) {
+                    val all = f.readText()
+                    var end = minOf(BATCH_LIMIT, all.length)
+                    if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= 0 }?.plus(1) ?: end
+                    // Stage before truncating active: retries use the same content hash.
+                    out.writeText(all.substring(0, end))
+                    val remaining = File(c.noBackupFilesDir, "remote-active.tmp")
+                    remaining.writeText(all.substring(end))
+                    check(remaining.renameTo(f)) { "Cannot rotate diagnostic queue" }
+                    p.edit().remove("issue_source").remove("issue_offset").apply()
+                } else {
+                    val window = c.noBackupFilesDir.listFiles { file ->
+                        file.isFile && file.name.startsWith("issue-window-") && file.name.endsWith(".log")
+                    }?.minByOrNull { it.lastModified() } ?: return
+                    val all = window.readText()
+                    val prior = p.getString("issue_source", null)
+                    val offset = if (prior == window.name) p.getInt("issue_offset", 0).coerceIn(0, all.length) else 0
+                    if (offset >= all.length) {
+                        window.delete()
+                        p.edit().remove("issue_source").remove("issue_offset").apply()
+                        return
+                    }
+                    var end = minOf(BATCH_LIMIT, all.length - offset) + offset
+                    if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= offset }?.plus(1) ?: end
+                    out.writeText(all.substring(offset, end))
+                    p.edit().putString("issue_source", window.name).putInt("issue_offset", end).apply()
+                }
             }
             out.readText()
         }
@@ -230,11 +253,25 @@ internal object RemoteDiagnostics {
                 .put("batch", id).put("version", BuildConfig.VERSION_NAME).put("log", batch)
             val ack = JSONObject(post(endpoint, body.toString()))
             require(ack.optBoolean("ok") && ack.optString("batch") == id)
-            synchronized(lock) { staged(c).delete() }
+            synchronized(lock) {
+                staged(c).delete()
+                val source = p.getString("issue_source", null)
+                if (source != null) {
+                    val file = File(c.noBackupFilesDir, source)
+                    if (!file.exists() || p.getInt("issue_offset", 0) >= runCatching { file.readText().length }.getOrDefault(0)) {
+                        file.delete()
+                        p.edit().remove("issue_source").remove("issue_offset").commit()
+                    }
+                }
+            }
             p.edit().putBoolean("approved", true).putLong("last_ack", System.currentTimeMillis())
                 .putString("status", "Mottakerserver har bekreftet loggpakken").apply()
             DiagnosticJournal.write(c, "UPLOAD_ACK batch=$id bytes=${batch.length}")
-            if (active(c).length() > BATCH_LIMIT) executor.execute { runCatching { flush(c) } }
+            val more = active(c).length() > 0 || p.contains("issue_source") ||
+                c.noBackupFilesDir.listFiles { file ->
+                    file.name.startsWith("issue-window-") && file.name.endsWith(".log")
+                }?.isNotEmpty() == true
+            if (more) executor.execute { runCatching { flush(c) } }
         } catch (e: Exception) {
             p.edit().putString("status", "Ikke levert – lagret for nytt forsøk (" + e.javaClass.simpleName + ")").apply()
             DiagnosticJournal.write(c, "UPLOAD_FAILED type=${e.javaClass.simpleName} pending=${active(c).length()+staged(c).length()}")
@@ -282,6 +319,7 @@ internal object RemoteDiagnostics {
                 .remove("status").remove("dropped").remove("approved").remove("last_ack").commit()
             active(c).delete()
             staged(c).delete()
+            prefs(c).edit().remove("issue_source").remove("issue_offset").commit()
         }
     }
 }

@@ -47,6 +47,9 @@ jobs:
         run: |
           git clone https://github.com/Manevolent/ts3j.git "$RUNNER_TEMP/ts3j"
           git -C "$RUNNER_TEMP/ts3j" checkout --detach db57d60c989e399626aa16d921390f5033e6cdeb
+          test -f "$RUNNER_TEMP/ts3j/LICENSE"
+          git -C "$RUNNER_TEMP/ts3j" apply --check "$GITHUB_WORKSPACE/tools/ts3j/transport-diagnostics.patch"
+          git -C "$RUNNER_TEMP/ts3j" apply "$GITHUB_WORKSPACE/tools/ts3j/transport-diagnostics.patch"
           for attempt in 1 2 3; do
             if mvn -B -U -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install; then
               exit 0

@@ -38,6 +38,27 @@ internal class TeamSpeakConnection(private val context: Context) {
     @Volatile private var closing = false
     fun connected(): Boolean = !closing && socket?.state?.toString() == "CONNECTED"
     fun logUi(message: String) { note("UI $message") }
+    private val diagnosticPeers = DiagnosticPeerCoordinator()
+    @Volatile private var transportDiagnosticsTask: java.util.concurrent.ScheduledFuture<*>? = null
+    fun coordinateDiagnosticIssue(id: String, markedAt: Long) {
+        val channel = ownChannel ?: return
+        if (!connected()) return
+        diagnosticPeers.begin(id, channel, android.os.SystemClock.elapsedRealtime())
+        val message = DiagnosticPeerProtocol.request(DiagnosticPeerRequest(id, markedAt, channel))
+        worker.execute {
+            if (!closing) {
+                command("DIAGNOSTIC_EVENT") {
+                    val active = requireConnected()
+                    if ((ownChannel ?: eventLocations[active.clientId]) == channel)
+                        active.sendChannelMessage(channel, message)
+                }.onFailure { note("DIAGNOSTIC_COORDINATION send failed type=${it.javaClass.simpleName}") }
+            }
+        }
+        watchdog.schedule({
+            val selected = diagnosticPeers.finish(id, android.os.SystemClock.elapsedRealtime())
+            note("DIAGNOSTIC_COORDINATION id=$id selected=${selected.size} timeoutMs=5000")
+        }, 5000, TimeUnit.MILLISECONDS)
+    }
     private fun requireConnected(): LocalTeamspeakClientSocket {
         check(connected()) { "Forbindelsen er brutt" }
         return checkNotNull(socket)
@@ -341,6 +362,33 @@ internal class TeamSpeakConnection(private val context: Context) {
                 note("Identity ready")
                 val client = LocalTeamspeakClientSocket()
                 client.addListener(object : com.github.manevolent.ts3j.event.TS3Listener {
+                    override fun onTextMessage(e: com.github.manevolent.ts3j.event.TextMessageEvent) {
+                        if (e.invokerId == client.clientId) return
+                        val parsed = DiagnosticPeerProtocol.parse(e.message) ?: return
+                        when (parsed) {
+                            is DiagnosticPeerMessage.Request -> {
+                                val channel = ownChannel ?: eventLocations[client.clientId] ?: return
+                                if (e.map["targetmode"] != "2" || e.map["target"]?.toIntOrNull() != channel ||
+                                    parsed.event.channelId != channel ||
+                                    eventLocations[e.invokerId]?.takeIf { it == channel } == null ||
+                                    !RemoteDiagnostics.eligibleSynchronizedReceiver(context)
+                                ) return
+                                DiagnosticJournal.markPeerIssue(context, parsed.event.id, parsed.event.markedAt) { saved ->
+                                    if (saved && !closing && connected()) worker.execute {
+                                        command("DIAGNOSTIC_ACK") { requireConnected().sendPrivateMessage(e.invokerId,
+                                            DiagnosticPeerProtocol.ack(parsed.event.id)) }
+                                            .onFailure { note("DIAGNOSTIC_ACK failed type=${it.javaClass.simpleName}") }
+                                    }
+                                }
+                            }
+                            is DiagnosticPeerMessage.Ack -> {
+                                if (e.map["targetmode"] != "1") return
+                                val accepted = diagnosticPeers.acknowledge(parsed.id, e.invokerId,
+                                    eventLocations[e.invokerId], android.os.SystemClock.elapsedRealtime())
+                                if (!accepted) note("DIAGNOSTIC_COORDINATION ackIgnored id=${parsed.id}")
+                            }
+                        }
+                    }
                     override fun onChannelList(e: com.github.manevolent.ts3j.event.ChannelListEvent) {
                         saveChannel(e.channelId, e.map)
                         note("EVENT channel id=${e.channelId} name=${eventChannels[e.channelId]?.name} locked=${eventChannels[e.channelId]?.locked}")
@@ -435,6 +483,12 @@ internal class TeamSpeakConnection(private val context: Context) {
                     }
                     note("Handshake completed, state=${client.state}; returning connection before channel queries")
                     socket = client
+                    transportDiagnosticsTask = watchdog.scheduleAtFixedRate({
+                        val sample = runCatching {
+                            client.javaClass.getMethod("getTransportDiagnostics").invoke(client) as String
+                        }.getOrElse { "udpDiagnosticsUnavailable=1" }
+                        note("TS3J_TRANSPORT $sample")
+                    }, 10, 10, TimeUnit.SECONDS)
                     command("channelsubscribeall") { client.subscribeAll() }
                     runCatching { RadioAudio(::note).also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
                     RemoteDiagnostics.connected(context)
@@ -481,6 +535,8 @@ internal class TeamSpeakConnection(private val context: Context) {
                     runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
                     networkCallbackRegistered = false
                 }
+                transportDiagnosticsTask?.cancel(false)
+                transportDiagnosticsTask = null
                 watchdog.shutdownNow()
                 val callbacks = synchronized(this) {
                     closed = true
