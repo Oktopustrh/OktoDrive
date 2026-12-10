@@ -54,10 +54,33 @@ internal object DiagnosticJournal {
                 write(app, "ISSUE_MARK id=$id markedUtc=${Instant.ofEpochMilli(at)} markedMonoMs=$mono")
                 requestUpload(app)
                 markerTimer.schedule({
+                    saveIssueWindow(app, id, at)
                     write(app, "ISSUE_WINDOW_END id=$id markedUtc=${Instant.ofEpochMilli(at)}")
                     requestUpload(app)
                 }, 60, TimeUnit.SECONDS)
             }
+        }
+    }
+    // Capture the actual rolling journal window independently of ordinary remote upload.
+    private fun saveIssueWindow(app: Context, id: String, at: Long) {
+        val first = at - 60000L
+        val last = at + 60000L
+        val destination = File(app.noBackupFilesDir, "issue-window-$id.log")
+        val temporary = File(app.noBackupFilesDir, "issue-window-$id.tmp")
+        runCatching {
+            val snapshot = read(app).lineSequence().filter { line ->
+                val time = runCatching { Instant.parse(line.substringBefore(' ')).toEpochMilli() }.getOrNull()
+                time != null && time in first..last
+            }.joinToString("\n", postfix = "\n")
+            FileOutputStream(temporary).use {
+                it.write(snapshot.toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            check(temporary.renameTo(destination))
+            write(app, "ISSUE_WINDOW_SAVED id=$id bytes=${destination.length()} from=${Instant.ofEpochMilli(first)} to=${Instant.ofEpochMilli(last)}")
+        }.onFailure {
+            temporary.delete()
+            write(app, "ISSUE_WINDOW_FAILED id=$id type=${it.javaClass.simpleName}")
         }
     }
     fun counters(): String = "journalQueue=${worker.queue.size} journalCapacity=4096 journalDiscarded=${discarded.get()} journalWriteFailures=${failures.get()}"
