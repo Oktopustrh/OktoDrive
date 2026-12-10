@@ -8,6 +8,8 @@ concurrency:
 jobs:
   tls-chains:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Inspect public GitHub download certificate chains
         shell: python
