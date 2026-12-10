@@ -103,6 +103,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     fun attach(socket: LocalTeamspeakClientSocket) {
         client = socket
         running = true
+        log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
         socket.setVoiceHandler { packet ->
             if (running && !locallySilent && packet.codecData.isNotEmpty()) {
                 val arrival = android.os.SystemClock.elapsedRealtime()
@@ -320,8 +321,11 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val bytes = software.encode(pcm)
                 trace.encoded()
                 synchronized(this) {
-                    if (talking && token == generation && !outgoing.offer(bytes))
-                        log("TX queue overflow; frame dropped")
+                    if (talking && token == generation && !outgoing.offer(bytes)) {
+                        outgoing.poll()
+                        outgoing.offer(bytes)
+                        log("TX queue overflow; oldest frame dropped")
+                    }
                 }
             }
         } catch (e: SecurityException) {
