@@ -12,6 +12,15 @@ internal class SoftwareOpusEncoder(private val requestedBitrate: Int = 24000) {
     private val samples = ShortArray(960)
     private val packet = ByteArray(1275)
 
+    fun diagnostics(): String {
+        val names = listOf("getBitrate","getComplexity","getUseVBR","getUseConstrainedVBR","getUseInbandFEC","getUseDTX","getPacketLossPercent","getBandwidth","getMaxBandwidth","getApplication","getSignalType","getLookahead")
+        val values = names.joinToString(" ") { name ->
+            val value = runCatching { encoder.javaClass.methods.firstOrNull { it.name.equals(name,ignoreCase=true) && it.parameterTypes.isEmpty() }?.invoke(encoder) }.getOrNull()
+            "$name=${value ?: "unavailable"}"
+        }
+        return "OPUS_SETTINGS requested=$requestedBitrate sampleRate=48000 channels=1 frameMs=20 $values"
+    }
+
     fun encode(pcm: ByteArray): ByteArray {
         require(pcm.size == samples.size * 2)
         for (i in samples.indices) {

@@ -9,13 +9,18 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
 internal object DiagnosticJournal {
+    private val discarded = java.util.concurrent.atomic.AtomicLong()
+    private val failures = java.util.concurrent.atomic.AtomicLong()
     private val worker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue<Runnable>(4096), ThreadPoolExecutor.DiscardOldestPolicy())
+        ArrayBlockingQueue<Runnable>(4096), java.util.concurrent.RejectedExecutionHandler { task, pool ->
+            if (!pool.isShutdown) { if (pool.queue.poll()!=null) discarded.incrementAndGet(); if (!pool.queue.offer(task)) discarded.incrementAndGet() }
+            else discarded.incrementAndGet()
+        })
     private val processSession = java.util.UUID.randomUUID().toString()
     private const val LIMIT = 2_000_000L
     fun write(context: Context, message: String) {
         val app = context.applicationContext
-        val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
+        val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=${android.os.SystemClock.elapsedRealtime()} " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
         worker.execute {
             runCatching {
                 val file = File(app.noBackupFilesDir, "ts-diagnostics.log")
@@ -25,10 +30,11 @@ internal object DiagnosticJournal {
                     if (!file.renameTo(previous)) file.delete()
                 }
                 file.appendText(line, Charsets.UTF_8)
-                runCatching { RemoteDiagnostics.append(app, line) }
-            }
+                runCatching { RemoteDiagnostics.append(app, line) }.onFailure { failures.incrementAndGet() }
+            }.onFailure { failures.incrementAndGet() }
         }
     }
+    fun counters(): String = "journalQueue=${worker.queue.size} journalCapacity=4096 journalDiscarded=${discarded.get()} journalWriteFailures=${failures.get()}"
     // Queue upload after all preceding journal writes, not before them.
     fun requestUpload(context: Context) {
         val app = context.applicationContext
