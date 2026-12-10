@@ -34,6 +34,32 @@ internal object DiagnosticJournal {
             }.onFailure { failures.incrementAndGet() }
         }
     }
+    private val markerTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    fun markIssue(context: Context, name: String, complete: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        val at = System.currentTimeMillis()
+        val mono = android.os.SystemClock.elapsedRealtime()
+        val id = java.util.UUID.randomUUID().toString()
+        val safeName = name.replace(Regex("[\\r\\n]"), " ").take(80)
+        val line = "${Instant.ofEpochMilli(at)} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=$mono ISSUE_MARK id=$id name=$safeName model=${android.os.Build.MODEL} windowBeforeMs=60000 windowAfterMs=60000\n"
+        markerTimer.execute {
+            val saved = runCatching {
+                val f = File(app.noBackupFilesDir, "issue-marker-$id.log")
+                FileOutputStream(f).use { it.write(line.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+                true
+            }.getOrDefault(false)
+            complete(saved)
+            if (saved) {
+                runCatching { RemoteDiagnostics.append(app, line, critical = true) }
+                write(app, "ISSUE_MARK id=$id markedUtc=${Instant.ofEpochMilli(at)} markedMonoMs=$mono")
+                requestUpload(app)
+                markerTimer.schedule({
+                    write(app, "ISSUE_WINDOW_END id=$id markedUtc=${Instant.ofEpochMilli(at)}")
+                    requestUpload(app)
+                }, 60, TimeUnit.SECONDS)
+            }
+        }
+    }
     fun counters(): String = "journalQueue=${worker.queue.size} journalCapacity=4096 journalDiscarded=${discarded.get()} journalWriteFailures=${failures.get()}"
     // Queue upload after all preceding journal writes, not before them.
     fun requestUpload(context: Context) {

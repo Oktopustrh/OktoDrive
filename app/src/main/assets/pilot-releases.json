@@ -33,5 +33,10 @@
     "versionCode": 1062,
     "versionName": "0.3.32",
     "notes": "• Utvidet teknisk diagnostikk for nettverk, signal der tilgjengelig, CPU, minne, batteri og temperatur.\n• Måler appens nettverkstrafikk, lydnivå gjennom behandling, køer, tidsbruk og kodekinnstillinger.\n• Ingen endring av lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Enkelte målinger er enhetsavhengige; videre verifisering kreves."
+  },
+  {
+    "versionCode": 1063,
+    "versionName": "0.3.33",
+    "notes": "• Merk feil med lokal tidsmarkering og grønn bekreftelse i fire sekunder.\n• TX-lyd og Merk feil kan vises eller skjules separat.\n• Kompakt fastmontert layout; håndholdt og mobil beholder høyde.\n• Lydmotoren er uendret."
   }
 ]

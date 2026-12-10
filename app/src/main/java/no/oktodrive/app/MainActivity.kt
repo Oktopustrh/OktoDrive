@@ -1425,6 +1425,8 @@ class MainActivity : Activity() {
             check(body,"Hold skjermen våken", "keep_awake", changed = ::applyScreenSettings)
             check(body,"Vis brukertall", "show_counts")
             check(body,"Vis P1–P4-ledetekster", "show_hints")
+            check(body,"Vis TX-lydknapp", "show_tx_shortcut", changed = updateScreen)
+            check(body,"Vis Merk feil-knapp", "show_issue_marker", changed = updateScreen)
             check(body,"Mørk grønn mute-farge", "mute_green", false, ::refreshMuteUi)
             item(body,"Lysstyrke") { val bar = android.widget.SeekBar(this).apply { max = 100; progress = prefs.getInt("brightness", 50).coerceAtLeast(5) }
                 AlertDialog.Builder(this).setTitle("Skjermlysstyrke").setView(bar).setPositiveButton("Lagre") { _, _ -> prefs.edit().putInt("brightness",bar.progress.coerceAtLeast(5)).apply(); applyScreenSettings() }.setNeutralButton("Automatisk") { _, _ -> prefs.edit().remove("brightness").apply(); applyScreenSettings() }.show()
@@ -1541,12 +1543,41 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             setOnClickListener { showTxLevel() }
         }
-        header.addView(LinearLayout(this).apply {
+        header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
+        val markerPurple = Color.rgb(108, 51, 155)
+        val marker = Button(this).apply {
+            text = "⚑ Merk feil"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(markerPurple, 8)
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(4), 0, dp(4), 0)
+            setOnClickListener {
+                isEnabled = false
+                DiagnosticJournal.markIssue(this@MainActivity, prefs.getString("name", "").orEmpty()) { saved ->
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        text = if (saved) "Registrert" else "Ikke lagret"
+                        background = rounded(if (saved) Color.rgb(24, 126, 57) else Color.rgb(150, 45, 45), 8)
+                        postDelayed({
+                            text = "⚑ Merk feil"
+                            background = rounded(markerPurple, 8)
+                            isEnabled = true
+                        }, 4000L)
+                    }
+                }
+            }
+        }
+        val shortcuts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
-            addView(txShortcut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        })
+            gravity = Gravity.CENTER_VERTICAL
+            addView(txShortcut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+            addView(marker, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        }
+        txShortcut.minHeight = 0
+        txShortcut.minimumHeight = 0
+        txShortcut.setPadding(dp(4), 0, dp(4), 0)
         root.addView(header)
         val headerGap = spacer(14)
         root.addView(headerGap)
@@ -1646,8 +1677,10 @@ class MainActivity : Activity() {
             }
         }
         channelRow.addView(mobileArrows, LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.WRAP_CONTENT))
-        channelCard.addView(channelRow)
-        channelCard.addView(spacer(10))
+        val channelAndSpeaker = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        channelAndSpeaker.addView(channelRow)
+        val speakerGap = spacer(10)
+        channelAndSpeaker.addView(speakerGap)
         speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         val speakerRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1659,7 +1692,13 @@ class MainActivity : Activity() {
         speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val speakerBalance = View(this)
         speakerRow.addView(speakerBalance, LinearLayout.LayoutParams(dp(76), 1))
-        channelCard.addView(speakerRow)
+        channelAndSpeaker.addView(speakerRow)
+        val channelBody = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(channelAndSpeaker, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(shortcuts, LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        channelCard.addView(channelBody)
         val nav = LinearLayout(this)
         nav.addView(Button(this).apply { text = "◀ Forrige kanal"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(-1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
         nav.addView(Button(this).apply { text = "Neste kanal ▶"; navButtons.add(this); isEnabled = false; isAllCaps = false; setOnClickListener { browseChannel(1) } }, LinearLayout.LayoutParams(0, dp(54), 1f))
@@ -1773,7 +1812,20 @@ class MainActivity : Activity() {
                 touchProfile ||
                     resources.configuration.screenWidthDp in 1..320
                 )
-            txShortcut.visibility = if (compact && !narrowRadio) View.VISIBLE else View.GONE
+            val fixedCompact = compact && !touchProfile
+            txShortcut.visibility = if (prefs.getBoolean("show_tx_shortcut", true)) View.VISIBLE else View.GONE
+            marker.visibility = if (prefs.getBoolean("show_issue_marker", true)) View.VISIBLE else View.GONE
+            shortcuts.visibility = if (txShortcut.visibility == View.VISIBLE || marker.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+            channelBody.orientation = if (fixedCompact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            channelAndSpeaker.layoutParams = if (fixedCompact)
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            shortcuts.layoutParams = LinearLayout.LayoutParams(if (fixedCompact) dp(104) else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END }
+            txShortcut.layoutParams.height = dp(if (fixedCompact) 40 else 48)
+            marker.layoutParams.height = dp(if (fixedCompact) 40 else 48)
+            serverCountText.layoutParams.height = dp(if (fixedCompact) 42 else 56)
+            channelCountText.layoutParams.height = dp(if (fixedCompact) 42 else 64)
+            speakerGap.layoutParams.height = dp(if (fixedCompact) 2 else 10)
             val title = titleBlock.getChildAt(0) as TextView
             title.textSize = if (narrowRadio) 16f else 23f
             title.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
@@ -1781,7 +1833,7 @@ class MainActivity : Activity() {
             connectionStatus.textSize = if (narrowRadio) 12f else 17f
             connectionStatus.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
             connectionStatus.ellipsize = android.text.TextUtils.TruncateAt.END
-            headerGap.layoutParams.height = dp(if (narrowRadio) 4 else 14)
+            headerGap.layoutParams.height = dp(if (compact) 4 else 14)
             val sideWidth = dp(if (narrowRadio) 34 else 76)
             listOf(serverCountText, channelCountText, channelBalance, speakerBalance).forEach {
                 it.layoutParams.width = sideWidth
@@ -1805,11 +1857,11 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 26) activeChannelText.defaultFocusHighlightEnabled = !compact
             speakerText.minHeight = dp(if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
-            val radioTopOffset = if (compact && !narrowRadio) dp(6) else 0
+            val radioTopOffset = 0
             root.setPadding(inset, inset + radioTopOffset, inset, inset + dp(30) - radioTopOffset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
             val channelInset = dp(if (narrowRadio) 4 else 14)
-            channelCard.setPadding(channelInset, dp(if (compact) 8 else 18), channelInset, dp(10))
+            channelCard.setPadding(channelInset, dp(if (fixedCompact) 2 else if (compact) 8 else 18), channelInset, dp(if (fixedCompact) 2 else 10))
         }
         updateScreenMode()
         if (savedInstanceState == null || !prefs.contains("screen_mode")) root.post {
