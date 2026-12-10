@@ -49,6 +49,17 @@ class VoiceMixerTest {
         assertTrue(m.render(10040,1f,false).any { it!=0.toShort() })
         assertEquals(2,logs.count { it.contains("stream start") })
     }
+    @Test fun overflowPreservesBeginningOfQueuedSpeech() {
+        val e = encoder()
+        val m = VoiceMixer()
+        val reference = VoiceMixer()
+        for (i in 0..12) {
+            val bytes = tone(e, 440.0, i)
+            m.offer(1, i, 1, bytes, i.toLong())
+            if (i < 12) reference.offer(1, i, 1, bytes, i.toLong())
+        }
+        assertArrayEquals(reference.render(40, 1f, false), m.render(40, 1f, false))
+    }
     @Test fun muteAndChannelClearDropQueuedAudio() {
         val m=VoiceMixer();m.offer(1,0,1,tone(encoder(),440.0,0),0)
         assertTrue(m.render(40,1f,false) { true }.all { it==0.toShort() })

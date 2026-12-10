@@ -52,9 +52,10 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
             }
         }
         if (s.packets.size >= 12 && !s.packets.containsKey(seq)) {
-            log("RX queue overflow sender=$id; resync")
-            s.packets.clear(); s.expected = seq; s.startAt = now + 40; s.samples = 0; s.cursor = 0
-            s.decoder = OpusDecoder(48000, channels)
+            // Preserve queued speech rather than discarding the entire burst.
+            // Drop only the newest arrival when the bounded jitter buffer is full.
+            log("RX queue overflow sender=$id; newest packet dropped")
+            return
         }
         s.packets.putIfAbsent(seq, bytes)
         if (s.received % 250L == 0L) log("RX stats sender=$id packets=${s.received} lost=${s.lost} late=${s.late} jitterMs=${s.jitter.toInt()} queue=${s.packets.size}")
