@@ -148,7 +148,7 @@ index 8618669..97236c4 100644
                      .order(ByteOrder.BIG_ENDIAN);
 
              header.read(buffer);
-+            if (header.getType() != PacketBodyType.INIT1)
++            if (!"INIT1".equals(header.getType().name()))
 +                recordSequence(header.getType().name(), header.getPacketId(), System.nanoTime());
 
              Ts3Debugging.debug("[NETWORK] READ " + header.getType() +
