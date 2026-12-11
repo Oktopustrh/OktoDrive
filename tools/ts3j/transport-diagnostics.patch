@@ -1,0 +1,173 @@
+diff --git a/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/AbstractTeamspeakClientSocket.java b/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/AbstractTeamspeakClientSocket.java
+index b9353da..1b2d658 100644
+--- a/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/AbstractTeamspeakClientSocket.java
++++ b/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/AbstractTeamspeakClientSocket.java
+@@ -107,6 +107,8 @@ public abstract class AbstractTeamspeakClientSocket
+
+     private boolean reading = false;
+
++    private final java.util.concurrent.atomic.AtomicLong queueWaitMaxUs = new java.util.concurrent.atomic.AtomicLong();
++
+     protected AbstractTeamspeakClientSocket(SocketRole role) {
+         super(role);
+
+@@ -905,6 +907,12 @@ public abstract class AbstractTeamspeakClientSocket
+         this.exceptionHandler = exceptionHandler;
+     }
+
++    public String getTransportQueueDiagnostics() {
++        return "readQueue=" + readQueue.size() +
++                " readQueueCapacity=65536 readQueueDrops=0" +
++                " readQueueWaitMaxUs=" + queueWaitMaxUs.get();
++    }
++
+     public Consumer<PacketBody0Voice> getVoiceHandler() {
+         return voiceHandler;
+     }
+@@ -949,7 +957,11 @@ public abstract class AbstractTeamspeakClientSocket
+         public void run() {
+             while (isReading()) {
+                 try {
+-                    readQueue.put(readPacket());
++                    Packet packet = readPacket();
++                    long started = System.nanoTime();
++                    readQueue.put(packet);
++                    long waited = (System.nanoTime() - started) / 1000L;
++                    queueWaitMaxUs.updateAndGet(previous -> Math.max(previous, waited));
+                 } catch (EOFException | InterruptedException e) {
+                     break;
+                 } catch (Throwable e) {
+diff --git a/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/LocalTeamspeakClientSocket.java b/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/LocalTeamspeakClientSocket.java
+index 8618669..97236c4 100644
+--- a/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/LocalTeamspeakClientSocket.java
++++ b/src/main/java/com/github/manevolent/ts3j/protocol/socket/client/LocalTeamspeakClientSocket.java
+@@ -49,6 +49,78 @@ public class LocalTeamspeakClientSocket
+
+     private volatile InetSocketAddress remote;
+
++    private final java.util.concurrent.atomic.AtomicLong udpSentPackets = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpSentBytes = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpReceivedPackets = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpReceivedBytes = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpSendFailures = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpReceiveFailures = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpSendMaxUs = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong udpReceiveMaxUs = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong packetGaps = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong packetReordered = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong packetDuplicates = new java.util.concurrent.atomic.AtomicLong();
++    private final java.util.concurrent.atomic.AtomicLong maxJitterUs = new java.util.concurrent.atomic.AtomicLong();
++    private final Map<String, SequenceWindow> sequences = new HashMap<>();
++
++    private static final class SequenceWindow {
++        private int expected = -1;
++        private long previousArrival = -1;
++        private long previousInterval = -1;
++        private final LinkedHashSet<Integer> recent = new LinkedHashSet<>();
++    }
++
++    private void recordSequence(String kind, int packetId, long arrival) {
++        synchronized (sequences) {
++            SequenceWindow window = sequences.computeIfAbsent(kind, ignored -> new SequenceWindow());
++            if (window.previousArrival >= 0) {
++                long interval = arrival - window.previousArrival;
++                if (window.previousInterval >= 0)
++                    maxJitterUs.updateAndGet(previous -> Math.max(previous, Math.abs(interval - window.previousInterval) / 1000L));
++                window.previousInterval = interval;
++            }
++            window.previousArrival = arrival;
++
++            int sequence = packetId & 0xffff;
++            if (window.recent.contains(sequence)) {
++                packetDuplicates.incrementAndGet();
++            } else {
++                window.recent.add(sequence);
++                if (window.recent.size() > 256)
++                    window.recent.remove(window.recent.iterator().next());
++                if (window.expected < 0) {
++                    window.expected = (sequence + 1) & 0xffff;
++                } else if (sequence == window.expected) {
++                    window.expected = (sequence + 1) & 0xffff;
++                } else {
++                    int ahead = (sequence - window.expected) & 0xffff;
++                    if (ahead <= 32768) {
++                        packetGaps.addAndGet(Math.max(0, ahead));
++                        window.expected = (sequence + 1) & 0xffff;
++                    } else {
++                        packetReordered.incrementAndGet();
++                    }
++                }
++            }
++        }
++    }
++
++    public String getTransportDiagnostics() {
++        return "udpTxPackets=" + udpSentPackets.get() +
++                " udpTxBytes=" + udpSentBytes.get() +
++                " udpRxPackets=" + udpReceivedPackets.get() +
++                " udpRxBytes=" + udpReceivedBytes.get() +
++                " packetGaps=" + packetGaps.get() +
++                " packetReorder=" + packetReordered.get() +
++                " packetDuplicates=" + packetDuplicates.get() +
++                " jitterMaxUs=" + maxJitterUs.get() +
++                " udpSendMaxUs=" + udpSendMaxUs.get() +
++                " udpReceiveMaxUs=" + udpReceiveMaxUs.get() +
++                " udpSendFailures=" + udpSendFailures.get() +
++                " udpReceiveFailures=" + udpReceiveFailures.get() +
++                " " + getTransportQueueDiagnostics();
++    }
++
+     private Microphone microphone;
+     private HighPrecisionTimer microphoneThread;
+
+@@ -204,14 +276,22 @@ public class LocalTeamspeakClientSocket
+         while (socket.isBound()) {
+             socket.setSoTimeout(timeout);
+
++            long receiveStarted = System.nanoTime();
+             try {
+                 socket.receive(packet);
+             } catch (SocketTimeoutException ex) {
+                 throw ex;
+             } catch (SocketException ex) {
+                 if (socket.isClosed()) throw new EOFException();
+-                else throw ex;
++                udpReceiveFailures.incrementAndGet();
++                throw ex;
++            } catch (IOException ex) {
++                udpReceiveFailures.incrementAndGet();
++                throw ex;
+             }
++            udpReceiveMaxUs.updateAndGet(previous -> Math.max(previous, (System.nanoTime() - receiveStarted) / 1000L));
++            udpReceivedPackets.incrementAndGet();
++            udpReceivedBytes.addAndGet(packet.getLength());
+
+             if (remote == null || getState() == ClientConnectionState.DISCONNECTED)
+                 break;
+@@ -231,6 +311,8 @@ public class LocalTeamspeakClientSocket
+                     .order(ByteOrder.BIG_ENDIAN);
+
+             header.read(buffer);
++            if (!"INIT1".equals(header.getType().name()))
++                recordSequence(header.getType().name(), header.getPacketId(), System.nanoTime());
+
+             Ts3Debugging.debug("[NETWORK] READ " + header.getType() +
+                     " id=" + header.getPacketId() +
+@@ -264,7 +346,16 @@ public class LocalTeamspeakClientSocket
+
+         packet.getDatagram().setSocketAddress(remote);
+
+-        socket.send(packet.getDatagram());
++        long sendStarted = System.nanoTime();
++        try {
++            socket.send(packet.getDatagram());
++            udpSentPackets.incrementAndGet();
++            udpSentBytes.addAndGet(packet.getDatagram().getLength());
++            udpSendMaxUs.updateAndGet(previous -> Math.max(previous, (System.nanoTime() - sendStarted) / 1000L));
++        } catch (IOException e) {
++            udpSendFailures.incrementAndGet();
++            throw e;
++        }
+     }
+
+

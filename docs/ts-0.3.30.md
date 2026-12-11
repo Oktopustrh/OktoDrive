@@ -1,0 +1,3 @@
+# Pilot 0.3.30 (1060)
+
+A targeted experiment based on source inspection of 0.3.29. RX overflow preserves the existing bounded queue rather than resetting decoder state and discarding the entire queued burst. TX overflow drops one oldest frame rather than the newest, bounding latency at the expense of possible gaps. Device manufacturer, model, Android release/API and app version are logged on audio attachment. No changes to gain, attenuation, EQ, bitrate, Speex, or microphone source. Encoder prewarming is deferred until its lifecycle can be tested separately. Existing signing and Android 7 gates remain unchanged. A physical radio A/B test and fresh diagnostic review are required; no claim is made that reported audio symptoms are resolved.

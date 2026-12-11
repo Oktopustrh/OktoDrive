@@ -1,0 +1,7 @@
+# OktoDrive TS Pilot 0.3.26 (1056)
+
+0.3.25 added physical-volume diagnostics but did not contain the requested TX gain or EQ controls. This release adds both to the existing scrollable microphone dialog, with TX gain from −12 to +12 dB in 1 dB steps (default 0 dB) and optional −3/−6 dB treble shelves at 2 kHz (default off). Existing attenuation, source, Speex, bitrate and digital-silence controls remain. Settings apply on the next PTT and persist across restart; older settings and TS identity are retained.
+
+Only captured TX PCM is processed, after Speex and before the existing Opus encoder. Positive gain saturates at PCM limits instead of wrapping; periodic TX diagnostics include the chosen gain/EQ and clipped samples in the measured frame. EQ state persists across frames and resets per PTT. The digital-silence path bypasses microphone processing. RX processing is unchanged. Positive gain may increase noise or clipping; compare one setting at a time on physical radios.
+
+Unit checks cover transparent neutral settings, gain in both directions, clipping, EQ frequency response, frame continuity and digital zero. An API 24 instrumentation check verifies the controls exist, EQ persists, and RX settings are preserved. The existing signed release, lint and Android 7 checks remain required before automatic publication. Pilot update metadata must point to build 1056 with the permanent certificate; older TM7 devices retain the manual APK fallback. Physical TM7/B8000/phone TX listening remains necessary.

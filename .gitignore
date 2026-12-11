@@ -8,3 +8,5 @@
 *.aab
 *.jks
 *.keystore
+
+.kotlin/
