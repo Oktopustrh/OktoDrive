@@ -189,8 +189,15 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val writeStart = System.nanoTime()
                 var offset = 0
                 while (running && offset < samples.size) {
-                    val n = track.write(samples, offset, samples.size-offset, AudioTrack.WRITE_BLOCKING)
-                    check(n > 0) { "AudioTrack write=$n" }; offset += n
+                    val n = track.write(samples, offset, samples.size-offset, AudioTrack.WRITE_NON_BLOCKING)
+                    check(n >= 0) { "AudioTrack write=$n" }
+                    if (n == 0) {
+                        if ((System.nanoTime()-writeStart)/1000000 > 60L) {
+                            log("RX AudioTrack stalled; restarting output")
+                            throw IllegalStateException("AudioTrack stalled")
+                        }
+                        Thread.sleep(2)
+                    } else offset += n
                 }
                 maxWriteUs = maxOf(maxWriteUs, (System.nanoTime()-writeStart)/1000)
                 if (++frames % 250 == 0) {
@@ -283,14 +290,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         var record: AudioRecord? = null
         try {
             // A single 20 ms software path avoids device-specific codec buffering and startup delay.
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            val startup = android.os.SystemClock.elapsedRealtime()
             val sendBitrate = bitrate
             val sendAttenuationDb = txAttenuationDb.coerceIn(0, 9)
             val sendGainDb = txGainDb.coerceIn(-12, 12)
             val sendEqDb = txEqDb
             val processor = TxProcessor(sendGainDb - sendAttenuationDb, sendEqDb)
-            val software = SoftwareOpusEncoder(sendBitrate)
-            log(software.diagnostics())
-            log("TX encoder=software frameMs=20 tailDrainMs=200")
+            
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(source,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
             recording = record
@@ -306,7 +313,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             agc = disableMicEffect("automatic gain control") {
                 if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null
             }
+            if (!talking || token != generation || !running) return
             record.startRecording()
+            log("TX_MIC_STARTED elapsedMs=${android.os.SystemClock.elapsedRealtime()-startup}")
+            val software = SoftwareOpusEncoder(sendBitrate)
+            log(software.diagnostics())
+            log("TX encoder=software frameMs=20 tailDrainMs=200")
             log("TX capture actualSampleRate=${record.sampleRate} channels=${record.channelCount} format=${record.audioFormat} bufferFrames=${record.bufferSizeInFrames}")
             if (speexDb < 0) {
                 speex = runCatching { SpeexTx(speexDb) }.getOrElse {
