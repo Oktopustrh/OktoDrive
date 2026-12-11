@@ -43,5 +43,10 @@
     "versionCode": 1064,
     "versionName": "0.3.34",
     "notes": "• Merk feil lagrer en begrenset lokal tidsvindu på 60 sekunder før og etter hendelsen, også når opplasting er slått av.\n• Opptil fem samtykkende og godkjente radioer i samme kanal kan bekrefte samme hendelses-ID uten å blokkere tale eller PTT.\n• Ny numerisk TS3J UDP-diagnostikk: byte, sekvensavvik, jitter, kø og feil — uten lydinnhold eller nettverksadresser.\n• Eksisterende lydbehandling og protokollatferd for tale er uendret; praktisk felttesting gjenstår."
+  },
+  {
+    "versionCode": 1065,
+    "versionName": "0.3.35",
+    "notes": "• Mottakskøen kan gjenoppta avspilling etter manglende lydpakker, samtidig som starten på allerede køet tale bevares.\n• Mikrofonen startes før Opus-koderen initialiseres, med ekstra oppstartslogging.\n• Avspillingen startes på nytt ved fastlåst lydutgang.\n• Lydinnstillinger og diagnostikk beholdes. Tap av tale etter stillhet må fortsatt verifiseres på fysisk radio."
   }
 ]
