@@ -57,16 +57,14 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
             } else if (distance > 50) {
                 s.sequenceResets++
                 s.packets.clear(); s.decoder = OpusDecoder(48000, channels)
-                s.expected = seq; s.startAt = now + 40; s.samples = 0; s.cursor = 0
+                s.expected = seq; s.startAt = now + 40; s.samples = 0; s.cursor = 0; s.missing = 0
             }
         }
         if (s.packets.size >= 12 && !s.packets.containsKey(seq)) {
-            // Bound latency: retain recent speech rather than blocking new arrivals.
-            val head = s.expected ?: seq
-            val oldest = s.packets.keys.minByOrNull { (it - head) and 65535 }
-            if (oldest != null) s.packets.remove(oldest)
+            // Preserve the start of queued speech; render recovers missing sequences.
             s.overflow++
-            log("RX queue overflow sender=$id; oldest queued packet dropped")
+            log("RX queue overflow sender=$id; newest packet dropped")
+            return
         }
         if (s.packets.putIfAbsent(seq, bytes) != null) s.duplicates++
         s.highQueue=maxOf(s.highQueue,s.packets.size)
