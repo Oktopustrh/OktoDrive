@@ -61,11 +61,12 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
             }
         }
         if (s.packets.size >= 12 && !s.packets.containsKey(seq)) {
-            // Preserve queued speech rather than discarding the entire burst.
-            // Drop only the newest arrival when the bounded jitter buffer is full.
+            // Bound latency: retain recent speech rather than blocking new arrivals.
+            val head = s.expected ?: seq
+            val oldest = s.packets.keys.minByOrNull { (it - head) and 65535 }
+            if (oldest != null) s.packets.remove(oldest)
             s.overflow++
-            log("RX queue overflow sender=$id; newest packet dropped")
-            return
+            log("RX queue overflow sender=$id; oldest queued packet dropped")
         }
         if (s.packets.putIfAbsent(seq, bytes) != null) s.duplicates++
         s.highQueue=maxOf(s.highQueue,s.packets.size)
@@ -87,7 +88,17 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
                 if (s.cursor >= s.samples) {
                     val seq = s.expected ?: break
                     val packet = s.packets.remove(seq)
-                    if (packet == null && (s.missing >= 3 || now - s.lastAt > 100)) break
+                    if (packet == null && (s.missing >= 3 || now - s.lastAt > 100)) {
+                        // Recover from a missing sequence instead of waiting forever for it.
+                        val next = s.packets.keys.minByOrNull { (it - seq) and 65535 }
+                        if (next == null) break
+                        s.expected = next
+                        s.missing = 0
+                        s.sequenceResets++
+                        s.decoder = OpusDecoder(48000, s.channels)
+                        log("RX sequence recovery sender=$id from=$seq to=$next")
+                        continue
+                    }
                     s.expected = (seq + 1) and 65535
                     try {
                         val decodeStart = System.nanoTime()
