@@ -46,7 +46,7 @@ internal class TeamSpeakConnection(private val context: Context) {
         diagnosticPeers.begin(id, channel, android.os.SystemClock.elapsedRealtime())
         val message = DiagnosticPeerProtocol.request(DiagnosticPeerRequest(id, markedAt, channel))
         val receivers = eventLocations.filterValues { it == channel }.keys
-            .filterNot { it == socket?.clientId }.sorted()
+            .filterNot { it == socket?.clientId }.sorted().take(4)
         worker.execute {
             if (!closing) {
                 receivers.forEach { receiver ->
