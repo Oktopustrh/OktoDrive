@@ -20,11 +20,14 @@ internal object DiagnosticJournal {
     private const val LIMIT = 2_000_000L
     private const val ISSUE_LIMIT = 8_000_000L
     private const val ISSUE_FILES = 8
+    private val lineBreaks = Regex("[\\r\\n]")
     fun write(context: Context, message: String) {
         val app = context.applicationContext
-        val line = "${Instant.now()} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=${android.os.SystemClock.elapsedRealtime()} " + message.replace(Regex("[\\r\\n]"), " ").take(1000) + "\n"
+        val utc = System.currentTimeMillis()
+        val mono = android.os.SystemClock.elapsedRealtime()
         worker.execute {
             runCatching {
+                val line = "${Instant.ofEpochMilli(utc)} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=$mono " + message.take(1000).replace(lineBreaks, " ") + "\n"
                 val file = File(app.noBackupFilesDir, "ts-diagnostics.log")
                 val previous = File(app.noBackupFilesDir, "ts-diagnostics.previous.log")
                 if (file.length() >= LIMIT) {
