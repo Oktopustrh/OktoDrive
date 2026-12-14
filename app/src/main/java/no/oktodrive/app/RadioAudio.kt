@@ -54,10 +54,11 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile var bitrate = 24000
     @Volatile private var playbackEpoch = 0
     private val removed = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+    @Volatile private var collisionSpeech: Pair<Int, Long>? = null
     private var rxLevelGain = 1f
     private var rxLevelFrames = 0
     fun voiceStatus(): Pair<Int, Long>? = speaker
-    fun clearSpeaker() { playbackEpoch++; speaker = null; incoming.clear(); clearAutoMute() }
+    fun clearSpeaker() { playbackEpoch++; speaker = null; collisionSpeech = null; incoming.clear(); clearAutoMute() }
     fun isTransmitting() = talking
     private val tx = AtomicLong()
     @Volatile private var txTrace: TxBurstTrace? = null
@@ -109,7 +110,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         running = true
         log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
         socket.setVoiceHandler { packet ->
-            if (running && !locallySilent && packet.codecData.isNotEmpty()) {
+            if (running && !locallySilent && packet.codecData.isNotEmpty() && packet.clientId != socket.clientId) {
                 val arrival = android.os.SystemClock.elapsedRealtime()
                 if (rxPayloadRates.size < 256 || rxPayloadRates.containsKey(packet.clientId)) {
                     rxPayloadRates.getOrPut(packet.clientId) { PayloadRate("RX sender=${packet.clientId}", log) }.add(packet.codecData.size)
@@ -121,6 +122,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
                 if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
+                collisionSpeech = packet.clientId to arrival
                 if (!incoming.offer(Frame(packet.clientId, packet.codecData.copyOf(), packet.codecType, packet.packetId, android.os.SystemClock.elapsedRealtime()))) {
                     incoming.poll()
                     log("RX ingress queue overflow; oldest frame dropped")
@@ -144,6 +146,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         var track: AudioTrack? = null
         val mixer = VoiceMixer(log)
         var epoch = playbackEpoch
+        val collision = CollisionWarning()
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
             val begin = android.os.SystemClock.elapsedRealtime()
@@ -185,6 +188,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 ageHigh = maxOf(ageHigh, maxQueueAge)
                 val renderStart = System.nanoTime()
                 val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, ::isMuted)
+                val other = collisionSpeech
+                val overlap = other != null && !isMuted(other.first) && loopNow - other.second in 0L..300L
+                val warning = collision.frame(talking && !locallySilent && !silenceTest, generation, overlap)
+                if (warning != null) warning.copyInto(samples)
                 maxRenderUs = maxOf(maxRenderUs, (System.nanoTime()-renderStart)/1000)
                 val writeStart = System.nanoTime()
                 var offset = 0
@@ -210,7 +217,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally { runCatching { track?.stop() }; runCatching { track?.release() } }
     }
-    private var silenceTest = false
+    @Volatile private var silenceTest = false
     @Synchronized fun press(digitalSilence: Boolean = false): Boolean {
         if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
