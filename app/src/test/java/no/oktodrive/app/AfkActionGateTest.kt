@@ -15,4 +15,14 @@ class AfkActionGateTest {
         assertFalse(gate.accept(1299))
         assertTrue(gate.accept(1300))
     }
+    @Test fun externalAfkExitOnlyForConfirmedRealChannelMove() {
+        assertTrue(shouldRecoverExternalAfkMove(true, false, "AFK", "Test", true, false))
+        assertFalse(shouldRecoverExternalAfkMove(true, true, "AFK", "Test", true, false))
+        assertFalse(shouldRecoverExternalAfkMove(false, false, "AFK", "Test", true, false))
+        assertFalse(shouldRecoverExternalAfkMove(true, false, "Test", "Other", true, false))
+        assertFalse(shouldRecoverExternalAfkMove(true, false, "AFK", null, true, false))
+        assertFalse(shouldRecoverExternalAfkMove(true, false, "AFK", "Test", true, true))
+        assertFalse(shouldRecoverExternalAfkMove(true, false, "AFK", "AFK", true, false))
+        assertFalse(shouldRecoverExternalAfkMove(true, false, "AFK", "Test", false, false))
+    }
 }
