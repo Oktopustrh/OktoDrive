@@ -15,8 +15,8 @@ class SynchronizedDiagnosticEventTest {
         assertNull(DiagnosticPeerProtocol.parse(encoded.replace(event.id, "payload")))
     }
 
-    @Test fun zeroOneFourAndFivePeersCompleteWithoutWaitingForFive() {
-        listOf(0, 1, 4, 5).forEach { count ->
+    @Test fun zeroOneAndFourPeersCompleteWithoutWaitingForFour() {
+        listOf(0, 1, 4).forEach { count ->
             val coordinator = DiagnosticPeerCoordinator(timeoutMs = 5000)
             coordinator.begin("$count", 7, 100)
             repeat(count) { assertTrue(coordinator.acknowledge("$count", it, 7, 101L + it)) }
@@ -24,14 +24,14 @@ class SynchronizedDiagnosticEventTest {
         }
     }
 
-    @Test fun onlyFirstFiveDistinctSameChannelPeersAreSelected() {
+    @Test fun onlyFirstFourDistinctSameChannelPeersAreSelected() {
         val coordinator = DiagnosticPeerCoordinator(timeoutMs = 5000)
         coordinator.begin("event", 7, 100)
         assertFalse(coordinator.acknowledge("event", 1, 8, 101))
         assertTrue(coordinator.acknowledge("event", 1, 7, 102))
-        repeat(5) { assertEquals(it < 4, coordinator.acknowledge("event", it + 2, 7, 200L + it)) }
+        repeat(5) { assertEquals(it < 3, coordinator.acknowledge("event", it + 2, 7, 200L + it)) }
         assertFalse(coordinator.acknowledge("event", 1, 7, 300))
-        assertEquals(listOf(1, 2, 3, 4, 5), coordinator.finish("event", 5100))
+        assertEquals(listOf(1, 2, 3, 4), coordinator.finish("event", 5100))
     }
 
     @Test fun timeoutRejectsLateAcknowledgmentsAfterNetworkFailure() {
