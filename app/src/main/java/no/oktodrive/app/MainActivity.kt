@@ -134,11 +134,12 @@ class MainActivity : Activity() {
         silenceTestButton?.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
         navButtons.forEach { it.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending }
     }
-    private fun toggleRadioMute() {
+    private fun toggleRadioMute(externalAfkExit: Boolean = false) {
         val client = ts ?: return
         val snapshot = latestSnapshot ?: return
         if (!client.connected() || tsBusy || afkPending) return
-        if (!afkActionGate.accept(android.os.SystemClock.elapsedRealtime())) return
+        if (externalAfkExit && !mutedSpeaker) return
+        if (!externalAfkExit && !afkActionGate.accept(android.os.SystemClock.elapsedRealtime())) return
         stopBrowseHold(true)
         stopHardwarePtt()
         val entering = !mutedSpeaker
@@ -1085,8 +1086,19 @@ class MainActivity : Activity() {
 
     private fun renderTsSnapshot(snapshot: TeamSpeakConnection.Snapshot) {
         if (latestSnapshot == snapshot) return
+        val previous = latestSnapshot
+        val oldChannel = previous?.channels?.firstOrNull { it.id == previous.activeId }
+        val newChannel = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
+        val recoverAfk = shouldRecoverExternalAfkMove(
+            mutedSpeaker, afkPending, oldChannel?.name, newChannel?.name,
+            previous?.activeId != snapshot.activeId, newChannel?.decorative != false
+        )
         if (latestSnapshot?.activeId != snapshot.activeId) requestedChannelId = snapshot.activeId
         latestSnapshot = snapshot
+        if (recoverAfk) {
+            ts?.logUi("AFK external exit detected; confirming server unmute")
+            toggleRadioMute(externalAfkExit = true)
+        }
         channelList.removeAllViews()
         val active = snapshot.channels.firstOrNull { it.id == snapshot.activeId }
         if (restoreChannel == null && !mutedSpeaker && active != null && !active.decorative &&
