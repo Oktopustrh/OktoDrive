@@ -26,6 +26,8 @@ internal class TeamSpeakConnection(private val context: Context) {
     @Synchronized fun diagnostics(): String = "OktoDrive TS ${BuildConfig.VERSION_NAME} / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
+    fun pttBlocked(): Boolean = audio?.pttBlocked() == true
+    fun sendBreak(done: (Boolean) -> Unit): Boolean = connected() && audio?.sendBreak(done) == true
     fun pressPtt(): Boolean = audio?.press() == true
     fun pressSilenceTest(): Boolean = audio?.press(digitalSilence = true) == true
     fun releasePtt() { audio?.release() }
