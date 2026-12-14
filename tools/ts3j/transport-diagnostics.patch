@@ -71,7 +71,7 @@ index 8618669..97236c4 100644
 +            SequenceWindow window = sequences.computeIfAbsent(kind, ignored -> new SequenceWindow());
 +            if (window.previousArrival >= 0) {
 +                long interval = arrival - window.previousArrival;
-+                if (window.previousInterval >= 0)
++                if (window.previousInterval >= 0 && window.previousInterval <= 500000000L && interval >= 0 && interval <= 500000000L)
 +                    maxJitterUs.updateAndGet(previous -> Math.max(previous, Math.abs(interval - window.previousInterval) / 1000L));
 +                window.previousInterval = interval;
 +            }
