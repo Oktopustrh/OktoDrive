@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1068,
+    "versionName": "0.3.38",
+    "notes": "• Kompakt håndholdt layout med kanalnavn på hurtigknappene og grønt talernavn ved aktiv tale.\n• Skjerm-PTT kun på mobil.\n• Opptattsperre med lokalt lydvarsel og BREAK med fire varslingstoner ved langt trykk.\n• Pilotfunksjoner: praktisk test av opptattsperre, BREAK og skjermplass på fysiske radioer gjenstår."
+  },
+  {
     "versionCode": 1067,
     "versionName": "0.3.37",
     "notes": "• Normal systemstatistikk logges hvert femte minutt, med registrering av viktige tilstandsendringer.\n• Loggopplastinger begrenses og får lengre ventetid ved feil.\n• Loggformatering flyttes til bakgrunnstråden.\n• Merk feil koordinerer maksimalt fire andre radioer i samme kanal.\n• Utviklingsbygg: full Flight Recorder er ikke ferdig."
