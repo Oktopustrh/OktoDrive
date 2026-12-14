@@ -58,7 +58,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private var rxLevelGain = 1f
     private var rxLevelFrames = 0
     fun voiceStatus(): Pair<Int, Long>? = speaker
-    fun clearSpeaker() { playbackEpoch++; speaker = null; collisionSpeech = null; incoming.clear(); clearAutoMute() }
+    fun clearSpeaker() { breakOverrideUntil = 0; if (breakSending) release(); playbackEpoch++; speaker = null; collisionSpeech = null; incoming.clear(); clearAutoMute() }
     fun isTransmitting() = talking
     private val tx = AtomicLong()
     @Volatile private var txTrace: TxBurstTrace? = null
@@ -217,9 +217,61 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         } catch (e: Exception) { if (running) log("RX error: ${e.javaClass.simpleName}: ${e.message}") }
         finally { runCatching { track?.stop() }; runCatching { track?.release() } }
     }
+    @Volatile private var breakSending = false
+    @Volatile private var breakOverrideUntil = 0L
+    private var lastBreak = -15000L
+    fun channelBusy(): Boolean = speaker?.let { android.os.SystemClock.elapsedRealtime() - it.second < 450L } == true
+    fun pttBlocked(): Boolean = channelBusy() && android.os.SystemClock.elapsedRealtime() >= breakOverrideUntil
+    @Synchronized fun sendBreak(done: (Boolean) -> Unit): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!running || locallySilent || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED" || now - lastBreak < 15000L) return false
+        lastBreak = now
+        breakOverrideUntil = 0
+        outgoing.clear(); txDrainUntil = 0; talking = true; breakSending = true
+        val token = ++generation
+        captureThread = Thread({
+            var success = false
+            try {
+                val encoder = SoftwareOpusEncoder(bitrate)
+                for (frame in 0 until 44) {
+                    val pcm = ByteArray(1920)
+                    if (frame % 11 < 6) {
+                        for (i in 0 until 960) {
+                            val sample = (kotlin.math.sin(2.0 * Math.PI * 850.0 * (frame * 960 + i) / 48000.0) * 3500).toInt()
+                            pcm[i * 2] = sample.toByte()
+                            pcm[i * 2 + 1] = (sample shr 8).toByte()
+                        }
+                    }
+                    val encoded = encoder.encode(pcm)
+                    synchronized(this) {
+                        if (!running || !talking || token != generation) throw InterruptedException()
+                        if (!outgoing.offer(encoded)) throw IllegalStateException("BREAK queue full")
+                    }
+                    Thread.sleep(20)
+                }
+                val deadline = android.os.SystemClock.elapsedRealtime() + 250
+                while (outgoing.isNotEmpty() && android.os.SystemClock.elapsedRealtime() < deadline && token == generation) Thread.sleep(10)
+                success = outgoing.isEmpty() && token == generation
+            } catch (e: Exception) { log("BREAK failed: ${e.javaClass.simpleName}") }
+            finally {
+                synchronized(this) {
+                    if (token == generation) {
+                        talking = false; generation++; outgoing.clear(); txDrainUntil = 0
+                        if (success) breakOverrideUntil = android.os.SystemClock.elapsedRealtime() + 5000L
+                    } else success = false
+                    breakSending = false
+                }
+                log("BREAK handed off=$success")
+                done(success)
+            }
+        }, "TS-break").apply { start() }
+        return true
+    }
     @Volatile private var silenceTest = false
     @Synchronized fun press(digitalSilence: Boolean = false): Boolean {
         if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
+        if (!digitalSilence && pttBlocked()) { log("PTT blocked: channel busy"); return false }
+        breakOverrideUntil = 0
         txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
         silenceTest = digitalSilence
         txTrace?.finish()
@@ -239,7 +291,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             previousPttRelease = android.os.SystemClock.elapsedRealtime()
             txTrace?.released()
         }
-        if (silenceTest) {
+        if (breakSending) { breakOverrideUntil = 0; txDrainUntil = 0; outgoing.clear() }
+        else if (silenceTest) {
             silenceTest = false
             txDrainUntil = 0
             outgoing.clear()
