@@ -49,7 +49,7 @@ internal object DiagnosticPeerProtocol {
 }
 
 internal class DiagnosticPeerCoordinator(
-    private val maximum: Int = 5,
+    private val maximum: Int = 4,
     private val timeoutMs: Long = 5000
 ) {
     private data class Event(
