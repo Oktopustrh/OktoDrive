@@ -29,6 +29,17 @@ internal object RemoteDiagnostics {
     private val periodic = mutableListOf<java.util.concurrent.ScheduledFuture<*>>()
     private const val LIMIT = 2_000_000L
     private const val BATCH_LIMIT = 96000
+    private const val UPLOAD_INTERVAL_MS = 300000L
+    private val requestPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Accessed only by the single upload executor; elapsed time survives wall-clock changes.
+    private var nextAttemptElapsed = 0L
+    private var consecutiveFailures = 0
+    private fun deferAfterFailure(c: Context) {
+        consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(4)
+        val delay = UPLOAD_INTERVAL_MS * (1L shl consecutiveFailures)
+        nextAttemptElapsed = android.os.SystemClock.elapsedRealtime() + delay
+        prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + delay).apply()
+    }
     private fun prefs(c: Context) = c.getSharedPreferences("remote_diagnostics", Context.MODE_PRIVATE)
     private fun active(c: Context) = File(c.noBackupFilesDir, "remote-active.log")
     private fun staged(c: Context) = File(c.noBackupFilesDir, "remote-staged.log")
@@ -81,8 +92,7 @@ internal object RemoteDiagnostics {
         started = true
         val c = context.applicationContext
         periodic += executor.scheduleWithFixedDelay({
-            prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + 300000L).apply()
-            runCatching { flush(c) }
+            attempt(c)
         }, 0, 5, TimeUnit.MINUTES)
         periodic += executor.scheduleWithFixedDelay({ runCatching { heartbeat(c) } }, 0, 60, TimeUnit.MINUTES)
     }
@@ -121,7 +131,18 @@ internal object RemoteDiagnostics {
     }
     fun request(context: Context) {
         val c = context.applicationContext
-        executor.execute { runCatching { flush(c) } }
+        if (!requestPending.compareAndSet(false, true)) return
+        executor.execute {
+            try { attempt(c) } finally { requestPending.set(false) }
+        }
+    }
+    private fun attempt(c: Context) {
+        if (!allowed(c)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < nextAttemptElapsed) return
+        nextAttemptElapsed = now + UPLOAD_INTERVAL_MS
+        prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + UPLOAD_INTERVAL_MS).apply()
+        runCatching { flush(c) }.onFailure { deferAfterFailure(c) }
     }
     // Preserve event categories and numeric diagnostics; remove free text likely to contain personal data.
     private fun scrub(line: String): String {
@@ -198,10 +219,12 @@ internal object RemoteDiagnostics {
                 p.edit().putBoolean("approved", response.optBoolean("approved")).apply()
                 if (!response.optBoolean("approved")) {
                     p.edit().putString("status", "Venter på godkjenning av radioen").apply()
+                    deferAfterFailure(c)
                     return
                 }
             } catch (e: Exception) {
                 p.edit().putString("status", "Kunne ikke registrere radioen – prøver igjen").apply()
+                deferAfterFailure(c)
                 return
             }
         }
@@ -270,15 +293,13 @@ internal object RemoteDiagnostics {
             }
             p.edit().putBoolean("approved", true).putLong("last_ack", System.currentTimeMillis())
                 .putString("status", "Mottakerserver har bekreftet loggpakken").apply()
-            DiagnosticJournal.write(c, "UPLOAD_ACK batch=$id bytes=${batch.length}")
-            val more = active(c).length() > 0 || p.contains("issue_source") ||
-                c.noBackupFilesDir.listFiles { file ->
-                    file.name.startsWith("issue-window-") && file.name.endsWith(".log")
-                }?.isNotEmpty() == true
-            if (more) executor.execute { runCatching { flush(c) } }
+            consecutiveFailures = 0
+            // Leave further batches for the next scheduled attempt; do not log an ACK
+            // into the very queue being drained.
         } catch (e: Exception) {
             p.edit().putString("status", "Ikke levert – lagret for nytt forsøk (" + e.javaClass.simpleName + ")").apply()
-            DiagnosticJournal.write(c, "UPLOAD_FAILED type=${e.javaClass.simpleName} pending=${active(c).length()+staged(c).length()}")
+            deferAfterFailure(c)
+            DiagnosticJournal.write(c, "UPLOAD_FAILED type=${e.javaClass.simpleName} pending=${active(c).length()+staged(c).length()} retryLevel=$consecutiveFailures")
         }
     }
     fun offerConsent(a: Activity) {
