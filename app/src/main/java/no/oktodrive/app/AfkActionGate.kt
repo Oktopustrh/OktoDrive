@@ -10,3 +10,11 @@ internal class AfkActionGate(private val intervalMs: Long = 1200L) {
         return true
     }
 }
+
+/** Only a confirmed transition from AFK to a real voice channel can clear local AFK. */
+internal fun shouldRecoverExternalAfkMove(
+    muted: Boolean, pending: Boolean, previousName: String?, nextName: String?,
+    changedChannel: Boolean, nextDecorative: Boolean
+): Boolean = muted && !pending && changedChannel && !nextDecorative &&
+    previousName?.trim()?.equals("AFK", ignoreCase = true) == true &&
+    !nextName.isNullOrBlank() && !nextName.trim().equals("AFK", ignoreCase = true)
