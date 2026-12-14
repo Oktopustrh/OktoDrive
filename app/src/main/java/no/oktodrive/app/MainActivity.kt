@@ -903,12 +903,18 @@ class MainActivity : Activity() {
             if (::speakerCaption.isInitialized) {
                 val showSpeaker = voice != null && !afkPending && !mutedSpeaker &&
                     client?.isTransmitting() != true
-                speakerCaption.visibility = if (showSpeaker) View.VISIBLE else View.GONE
+                speakerCaption.visibility = if (showSpeaker && prefs.getString("device_profile", "") != "handheld") View.VISIBLE else View.GONE
                 speakerCaption.text = if (voice != null &&
                     android.os.SystemClock.elapsedRealtime() - voice.second < 900
                 ) "SNAKKER NÅ" else "SISTE TALER"
             }
-            if (::speakerText.isInitialized && speakerText.text.toString() != label) speakerText.text = label
+            if (::speakerText.isInitialized) {
+                if (speakerText.text.toString() != label) speakerText.text = label
+                if (prefs.getString("device_profile", "") == "handheld") {
+                    val speaking = !afkPending && !mutedSpeaker && (client?.isTransmitting() == true || voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900)
+                    speakerText.setTextColor(if (speaking) Color.rgb(85, 235, 105) else Color.WHITE)
+                } else speakerText.setTextColor(navy)
+            }
             refreshTouchPresets()
             refreshHandler.postDelayed(this, 250)
         }
@@ -1258,7 +1264,7 @@ class MainActivity : Activity() {
             val action = if (slot == 4) "mute" else "f$slot"
             val programmed = prefs.getString("button_${action}_short", null)
             val label = when (programmed) { "mute" -> "Mute"; "up" -> "Opp"; "down" -> "Ned"; else -> hintLabel(slot) }
-            val caption = if (prefs.getBoolean("show_hints", true)) "$label\nP$slot" else "P$slot"
+            val caption = if (prefs.getString("device_profile", "") == "handheld") label else if (prefs.getBoolean("show_hints", true)) "$label\nP$slot" else "P$slot"
             if (button.text.toString() != caption) button.text = caption
             button.isEnabled = mumbleConnected && !afkPending && ts?.connected() == true && (!mutedSpeaker || programmed in listOf("afk", "mute") || slot == 4 && programmed == null)
         }
@@ -1825,10 +1831,14 @@ class MainActivity : Activity() {
         updateScreenMode = {
             val profile = prefs.getString("device_profile", "")
             val mobile = profile == "mobile"
-            val touchProfile = mobile || profile == "handheld"
-            val compact = radioLayout() || mobile
+            val handheld = profile == "handheld"
+            val touchProfile = mobile || handheld
+            val compact = radioLayout() || mobile || handheld
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
-            if (mobile) { pttButton.visibility = View.VISIBLE; pttButton.minHeight = dp(100) } else pttButton.minHeight = dp(82)
+            pttButton.visibility = if (mobile) View.VISIBLE else View.GONE
+            pttButton.minHeight = dp(if (mobile) 100 else 82)
+            touchPresets.forEach { it.layoutParams.height = dp(if (handheld) 36 else 56); it.maxLines = if (handheld) 1 else 2; it.minHeight = 0; it.minimumHeight = 0; it.minWidth = 0; it.minimumWidth = 0 }
+            if (handheld) speakerCaption.visibility = View.GONE
             mobileArrows.visibility = if (mobile) View.VISIBLE else View.GONE
             channelBalance.visibility = if (mobile) View.GONE else View.VISIBLE
             touchPresetRow.visibility = if (touchProfile) View.VISIBLE else View.GONE
@@ -1848,11 +1858,11 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             shortcuts.layoutParams = LinearLayout.LayoutParams(if (fixedCompact) dp(104) else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END }
-            txShortcut.layoutParams.height = dp(if (fixedCompact) 40 else 48)
-            marker.layoutParams.height = dp(if (fixedCompact) 40 else 48)
-            serverCountText.layoutParams.height = dp(if (fixedCompact) 42 else 56)
-            channelCountText.layoutParams.height = dp(if (fixedCompact) 42 else 64)
-            speakerGap.layoutParams.height = dp(if (fixedCompact) 2 else 10)
+            txShortcut.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 40 else 48)
+            marker.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 40 else 48)
+            serverCountText.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 42 else 56)
+            channelCountText.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 42 else 64)
+            speakerGap.layoutParams.height = dp(if (handheld || fixedCompact) 2 else 10)
             val title = titleBlock.getChildAt(0) as TextView
             title.textSize = if (narrowRadio) 16f else 23f
             title.maxLines = if (narrowRadio) 1 else Int.MAX_VALUE
@@ -1865,15 +1875,16 @@ class MainActivity : Activity() {
             listOf(serverCountText, channelCountText, channelBalance, speakerBalance).forEach {
                 it.layoutParams.width = sideWidth
             }
-            activeChannelText.textSize = if (narrowRadio) 27f else 32f
-            speakerText.textSize = if (narrowRadio) 20f else 22f
+            activeChannelText.textSize = if (handheld) 23f else if (narrowRadio) 27f else 32f
+            speakerText.textSize = if (handheld) 16f else if (narrowRadio) 20f else 22f
+            speakerText.maxLines = if (handheld) 1 else 2
             serverCountText.textSize = if (narrowRadio) 12f else 18f
             channelCountText.textSize = if (narrowRadio) 12f else 18f
             connectionBadge.layoutParams = LinearLayout.LayoutParams(
-                dp(if (narrowRadio) 72 else 58), dp(if (narrowRadio) 72 else 58)
+                dp(if (handheld) 40 else if (narrowRadio) 72 else 58), dp(if (handheld) 40 else if (narrowRadio) 72 else 58)
             ).apply { rightMargin = dp(if (narrowRadio) 6 else 12) }
             connectionBadge.getChildAt(0).layoutParams = FrameLayout.LayoutParams(
-                dp(if (narrowRadio) 72 else 42), dp(if (narrowRadio) 72 else 42), Gravity.CENTER
+                dp(if (handheld) 36 else if (narrowRadio) 72 else 42), dp(if (handheld) 36 else if (narrowRadio) 72 else 42), Gravity.CENTER
             )
             menuButton.layoutParams = LinearLayout.LayoutParams(
                 dp(if (narrowRadio) 38 else 54), dp(if (narrowRadio) 38 else 54)
@@ -1882,13 +1893,13 @@ class MainActivity : Activity() {
             activeChannelText.isClickable = true
             activeChannelText.isLongClickable = true
             if (Build.VERSION.SDK_INT >= 26) activeChannelText.defaultFocusHighlightEnabled = !compact
-            speakerText.minHeight = dp(if (compact) 34 else 64)
+            speakerText.minHeight = dp(if (handheld) 26 else if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
             val radioTopOffset = 0
-            root.setPadding(inset, inset + radioTopOffset, inset, inset + dp(30) - radioTopOffset)
+            root.setPadding(inset, inset + radioTopOffset, inset, if (touchProfile) inset else inset + dp(30) - radioTopOffset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
             val channelInset = dp(if (narrowRadio) 4 else 14)
-            channelCard.setPadding(channelInset, dp(if (fixedCompact) 2 else if (compact) 8 else 18), channelInset, dp(if (fixedCompact) 2 else 10))
+            channelCard.setPadding(channelInset, dp(if (fixedCompact) 2 else if (compact) 8 else 18), channelInset, dp(if (handheld || fixedCompact) 2 else 10))
         }
         updateScreenMode()
         if (savedInstanceState == null || !prefs.contains("screen_mode")) root.post {
