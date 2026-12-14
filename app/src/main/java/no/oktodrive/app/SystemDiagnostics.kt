@@ -21,6 +21,12 @@ internal class SystemDiagnostics(private val context: Context) {
     private val worker=Executors.newSingleThreadScheduledExecutor()
     private var lastTime=0L; private var lastCpu=0L; private var lastTx=-1L; private var lastRx=-1L
     private var lastNetwork=""
+    private var lastReport = -300000L
+    private var lastLowMemory = false
+    private var lastThermal = "unavailable"
+    private var peakCpu = 0
+    private var minAvailableMemory = Long.MAX_VALUE
+    private var peakBatteryTemp: Int? = null
     private fun safe(block: () -> Any?): String = runCatching { block()?.toString() ?: "unavailable" }.getOrDefault("unavailable")
     fun start() { worker.scheduleWithFixedDelay({ runCatching { sample() }.onFailure { DiagnosticJournal.write(context,"SYSTEM_DIAG error=${it.javaClass.simpleName}") } },0,10,TimeUnit.SECONDS) }
     fun close() { worker.shutdownNow() }
@@ -41,8 +47,23 @@ internal class SystemDiagnostics(private val context: Context) {
         val temp=batt?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Int.MIN_VALUE)?.takeIf { it!=Int.MIN_VALUE }
         val level=batt?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1)
         val thermal=if(Build.VERSION.SDK_INT>=29) safe { pm.currentThermalStatus } else "unavailable"
-        DiagnosticJournal.write(context,"SYSTEM_DIAG schema=2 cpuPctOneCore=$cpuPct cpuMs=$cpu cores=${runtime.availableProcessors()} heapUsed=${runtime.totalMemory()-runtime.freeMemory()} heapMax=${runtime.maxMemory()} nativeHeap=${Debug.getNativeHeapAllocatedSize()} availMem=${mem.availMem} lowMem=${mem.lowMemory} batteryLevel=$level batteryTempTenthsC=$temp thermalStatus=$thermal powerSave=${pm.isPowerSaveMode} idle=${pm.isDeviceIdleMode} ${DiagnosticJournal.counters()}")
+        peakCpu = maxOf(peakCpu, cpuPct.toIntOrNull() ?: 0)
+        minAvailableMemory = minOf(minAvailableMemory, mem.availMem)
+        if (temp != null) peakBatteryTemp = maxOf(peakBatteryTemp ?: temp, temp)
+        val periodic = t - lastReport >= 300000L
+        val abnormal = mem.lowMemory != lastLowMemory || thermal != lastThermal
+        if (periodic || abnormal) {
+        DiagnosticJournal.write(context,"SYSTEM_DIAG schema=2 peakCpuPctOneCore=$peakCpu minAvailableMemory=$minAvailableMemory peakBatteryTempTenthsC=$peakBatteryTemp cpuPctOneCore=$cpuPct cpuMs=$cpu cores=${runtime.availableProcessors()} heapUsed=${runtime.totalMemory()-runtime.freeMemory()} heapMax=${runtime.maxMemory()} nativeHeap=${Debug.getNativeHeapAllocatedSize()} availMem=${mem.availMem} lowMem=${mem.lowMemory} batteryLevel=$level batteryTempTenthsC=$temp thermalStatus=$thermal powerSave=${pm.isPowerSaveMode} idle=${pm.isDeviceIdleMode} ${DiagnosticJournal.counters()}")
         DiagnosticJournal.write(context,"UID_TRAFFIC scope=all_app_traffic_including_logs txBytes=$tx rxBytes=$rx txBitsPerSec=${rate(tx,lastTx)} rxBitsPerSec=${rate(rx,lastRx)} windowMs=$dt")
+        if (periodic) {
+            lastReport = t
+            peakCpu = 0
+            minAvailableMemory = Long.MAX_VALUE
+            peakBatteryTemp = null
+        }
+        }
+        lastLowMemory = mem.lowMemory
+        lastThermal = thermal
         val cm=context.getSystemService(ConnectivityManager::class.java)
         val caps=cm.getNetworkCapabilities(cm.activeNetwork)
         val transport=when { caps==null -> "none"; caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->"wifi"; caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->"cellular"; caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)->"ethernet"; else->"other" }
@@ -54,7 +75,7 @@ internal class SystemDiagnostics(private val context: Context) {
         val dbm=if(Build.VERSION.SDK_INT>=29) safe { tm.signalStrength?.cellSignalStrengths?.joinToString(",") { it.dbm.toString() } } else "unavailable"
         val capSignal=if(Build.VERSION.SDK_INT>=29) safe { caps?.signalStrength?.takeIf { it!=Int.MIN_VALUE } } else "unavailable"
         val state="transport=$transport rat=$rat validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} metered=${cm.isActiveNetworkMetered}"
-        DiagnosticJournal.write(context,"NETWORK_DIAG $state signalLevel=$signal cellularDbm=$dbm capabilitySignal=$capSignal linkDownEstimateKbps=${caps?.linkDownstreamBandwidthKbps} linkUpEstimateKbps=${caps?.linkUpstreamBandwidthKbps} changed=${state!=lastNetwork}")
+        if (periodic || state != lastNetwork) DiagnosticJournal.write(context,"NETWORK_DIAG $state signalLevel=$signal cellularDbm=$dbm capabilitySignal=$capSignal linkDownEstimateKbps=${caps?.linkDownstreamBandwidthKbps} linkUpEstimateKbps=${caps?.linkUpstreamBandwidthKbps} changed=${state!=lastNetwork}")
         lastNetwork=state; lastTime=t; lastCpu=cpu; lastTx=tx; lastRx=rx
     }
 }
