@@ -5,7 +5,7 @@ import kotlin.math.*
 /** TX only, 48 kHz mono PCM16. One instance per PTT keeps EQ state across frames. */
 internal class TxProcessor(gainDb: Int, eqDb: Int) {
     private val gain = 10.0.pow(gainDb.coerceIn(-21, 12) / 20.0)
-    private val shelfDb = eqDb.takeIf { it == -3 || it == -6 } ?: 0
+    private val shelfDb = eqDb.coerceIn(-24, 0)
     private val bypass = gainDb == 0 && shelfDb == 0
     private val b0: Double
     private val b1: Double
