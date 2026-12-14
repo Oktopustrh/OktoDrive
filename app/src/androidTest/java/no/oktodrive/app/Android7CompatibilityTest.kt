@@ -141,22 +141,31 @@ class Android7CompatibilityTest {
                     val views = all(dialog.window!!.decorView)
                     val labels = views.filterIsInstance<android.widget.TextView>().map { it.text.toString() }
                     assertTrue(labels.contains("TX-forsterkning: +6 dB"))
-                    assertTrue(labels.contains("TX-EQ"))
+                    assertTrue(labels.contains("TX-diskant: -3 dB"))
                     assertTrue(labels.contains("TEST – DIGITAL STILLHET"))
                     val gain = views.filterIsInstance<android.widget.SeekBar>().first { it.contentDescription == "TX-forsterkning" }
                     assertEquals(24, gain.max)
                     assertEquals(18, gain.progress)
-                    val eq = views.filterIsInstance<android.widget.RadioButton>().first { it.text.startsWith("Varm –") }
-                    assertTrue(eq.isChecked)
-                    views.filterIsInstance<android.widget.RadioButton>().first { it.text.startsWith("Varmere –") }.performClick()
+                    val eq = views.filterIsInstance<android.widget.SeekBar>().first { it.contentDescription == "TX-diskant" }
+                    assertEquals(24, eq.max)
+                    assertEquals(21, eq.progress)
+                    // Keyboard input exercises the real user-originated listener.
+                    eq.isFocusableInTouchMode = true
+                    assertTrue(eq.requestFocus())
+                    eq.keyProgressIncrement = 1
+                    repeat(3) {
+                        eq.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                            android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT))
+                    }
+                    assertEquals(18, eq.progress)
                     assertEquals(-6, settings.getInt("tx_eq_db", 0))
                     assertEquals(137, settings.getInt("rx_gain", 0))
                     assertFalse(settings.getBoolean("rx_agc", true))
                 } finally { dialog.dismiss() }
                 val reopened = activity.showTxLevel()
                 try {
-                    assertTrue(all(reopened.window!!.decorView).filterIsInstance<android.widget.RadioButton>()
-                        .first { it.text.startsWith("Varmere –") }.isChecked)
+                    assertEquals(18, all(reopened.window!!.decorView).filterIsInstance<android.widget.SeekBar>()
+                        .first { it.contentDescription == "TX-diskant" }.progress)
                 } finally { reopened.dismiss() }
             }
         } finally { instrumentation.runOnMainSync { activity.finish() } }
