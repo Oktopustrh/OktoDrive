@@ -113,12 +113,26 @@ class MainActivity : Activity() {
             pttButton.background = rounded(blue,12)
         }
     }
+    private fun tryVoicePtt(): Boolean {
+        val connection = ts ?: return false
+        if (tsBusy || mutedSpeaker || afkPending || !connection.connected()) return false
+        val blocked = connection.pttBlocked()
+        val accepted = connection.pressPtt()
+        if (!accepted && (blocked || connection.pttBlocked())) {
+            runCatching {
+                val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
+                tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 400)
+            }
+        }
+        return accepted
+    }
     private fun startRadioPtt() {
         if (pttNeedsRelease || silenceTestHeld) return
         if (ts?.connected() != true || tsBusy || mutedSpeaker || afkPending) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),902)
-        } else if (!mutedSpeaker && !afkPending && !tsBusy && ts?.pressPtt() == true) {
+        } else if (!mutedSpeaker && !afkPending && !tsBusy && tryVoicePtt()) {
             pttButton.text = "SENDER – SLIPP FOR Å LYTTE"
             pttButton.background = rounded(Color.rgb(190,55,45),12)
         }
@@ -1576,6 +1590,40 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             setOnClickListener { showTxLevel() }
         }
+        val breakButton = Button(this).apply {
+            text = "BREAK"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(0, 0, 0, 0)
+            background = rounded(Color.rgb(165, 40, 40), 8)
+            contentDescription = "Hold BREAK i ett sekund for viktig melding"
+            val activate = Runnable {
+                val connection = ts
+                if (connection != null && !tsBusy && !mutedSpeaker && !afkPending) {
+                    if (connection.sendBreak { success ->
+                        runOnUiThread {
+                            background = rounded(Color.rgb(165, 40, 40), 8)
+                            isEnabled = true
+                            if (!success) Toast.makeText(this@MainActivity, "BREAK avbrutt", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        background = rounded(Color.rgb(25, 145, 65), 8)
+                        isEnabled = false
+                    } else Toast.makeText(this@MainActivity, "BREAK ikke tilgjengelig", Toast.LENGTH_SHORT).show()
+                }
+            }
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { parent.requestDisallowInterceptTouchEvent(true); postDelayed(activate, 1000L) }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_UP -> {
+                        removeCallbacks(activate); parent.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                true
+            }
+        }
+        header.addView(breakButton, LinearLayout.LayoutParams(dp(62), dp(38)).apply { rightMargin = dp(4) })
         header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
         val markerPurple = Color.rgb(108, 51, 155)
         val marker = Button(this).apply {
@@ -1775,7 +1823,7 @@ class MainActivity : Activity() {
                             ts?.logUi("PTT down microphonePermission=" + (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED))
                             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 902)
-                            } else if (ts?.pressPtt() == true) {
+                            } else if (tryVoicePtt()) {
                                 parent.requestDisallowInterceptTouchEvent(true)
                                 text = "SENDER – SLIPP FOR Å LYTTE"
                                 background = rounded(Color.rgb(190,55,45),12)
