@@ -1456,9 +1456,9 @@ class MainActivity : Activity() {
             item(body,"Filtrer logg") { val filters = arrayOf("PTT", "RX", "TX", "HW", "NETWORK", "COMMAND", "UPLOAD", "CRASH", "AFK", "BLUETOOTH", "LOGIN")
                 AlertDialog.Builder(this).setTitle("Loggfilter").setItems(filters) { _, n -> showDiagnostics(filters[n]) }.show()
             }
-            item(body,"Sjekk appoppdatering") { checkForUpdates() }
             item(body,"Nytt i denne versjonen") { PilotReleaseNotes.showInstalled(this) }
         }
+        item(panel,"Sjekk appoppdatering") { checkForUpdates() }
         dialog.show()
     }
 
