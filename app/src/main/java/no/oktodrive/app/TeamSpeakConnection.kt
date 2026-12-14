@@ -192,7 +192,7 @@ internal class TeamSpeakConnection(private val context: Context) {
             it.txUseMic = useMic
             it.txSpeexDb = speexDb
             it.txGainDb = gainDb.coerceIn(-12, 12)
-            it.txEqDb = eqDb.takeIf { db -> db in listOf(0, -3, -6) } ?: 0
+            it.txEqDb = eqDb.coerceIn(-24, 0)
         }
     }
     fun setVolume(value: Float) { audio?.gain = value }
