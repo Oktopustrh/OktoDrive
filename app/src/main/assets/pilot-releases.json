@@ -48,5 +48,10 @@
     "versionCode": 1065,
     "versionName": "0.3.35",
     "notes": "• Mottakskøen kan gjenoppta avspilling etter manglende lydpakker, samtidig som starten på allerede køet tale bevares.\n• Mikrofonen startes før Opus-koderen initialiseres, med ekstra oppstartslogging.\n• Avspillingen startes på nytt ved fastlåst lydutgang.\n• Lydinnstillinger og diagnostikk beholdes. Tap av tale etter stillhet må fortsatt verifiseres på fysisk radio."
+  },
+  {
+    "versionCode": 1066,
+    "versionName": "0.3.36",
+    "notes": "• Doblingsvarsel med to korte pip og trinnløs TX-diskant fra −24 til 0 dB.\n• Flyttet oppdateringsknapp og korrigert jitterberegning etter talepauser.\n• Forsøk på retting av AFK-status ved manuell flytting ut av AFK-rommet; PTT sperres til serveren bekrefter unmute.\n• Pilotversjon: test AFK–PTT, mottaksbuffer og første stavelser på fysisk radio. Krasjårsaken er ikke endelig bekreftet."
   }
 ]
