@@ -365,7 +365,7 @@ class MainActivity : Activity() {
     private fun receiveGain() = prefs.getInt("rx_gain", 100) / 100f
     private fun txAttenuationDb() = prefs.getInt("tx_attenuation_db", 0).let { if (it in listOf(0, 3, 6, 9)) it else 0 }
     private fun txGainDb() = prefs.getInt("tx_gain_db", 0).coerceIn(-12, 12)
-    private fun txEqDb() = prefs.getInt("tx_eq_db", 0).takeIf { it in listOf(0, -3, -6) } ?: 0
+    private fun txEqDb() = prefs.getInt("tx_eq_db", 0).coerceIn(-24, 0)
     private fun txUseMic() = prefs.getBoolean("tx_use_mic", true)
     private fun txSpeexDb() = prefs.getInt("tx_speex_db", -10).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
     private fun applyAudioSettings() {
@@ -419,12 +419,27 @@ class MainActivity : Activity() {
             })
         })
         panel.addView(text("−12 til +12 dB. 0 dB er standard. Pluss øker også bakgrunnsstøy.", 14f, muted))
-        choices("TX-EQ", listOf("Av (standard)" to 0, "Varm – mindre diskant (−3 dB)" to -3,
-            "Varmere – mindre diskant (−6 dB)" to -6), txEqDb()) {
-            prefs.edit().putInt("tx_eq_db", it).apply()
-            applyAudioSettings()
-            DiagnosticJournal.write(this@MainActivity, "TX settings gainDb=${txGainDb()} eqDb=$it")
-        }
+        val eqLabel = text("TX-diskant: ${txEqDb()} dB", 18f, navy)
+        panel.addView(eqLabel)
+        panel.addView(android.widget.SeekBar(this).apply {
+            contentDescription = "TX-diskant"
+            max = 24
+            progress = txEqDb() + 24
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val db = value - 24
+                    eqLabel.text = "TX-diskant: $db dB"
+                    prefs.edit().putInt("tx_eq_db", db).apply()
+                    applyAudioSettings()
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {
+                    DiagnosticJournal.write(this@MainActivity, "TX settings gainDb=${txGainDb()} eqDb=${txEqDb()}")
+                }
+            })
+        })
+        panel.addView(text("−24 til 0 dB. 0 dB er standard. Gjelder fra neste PTT.", 14f, muted))
         val levels = listOf(0, 3, 6, 9)
         panel.addView(text("Mikrofondemping", 18f, navy))
         val group = android.widget.RadioGroup(this)
