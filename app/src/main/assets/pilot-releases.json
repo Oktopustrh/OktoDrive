@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1067,
+    "versionName": "0.3.37",
+    "notes": "• Normal systemstatistikk logges hvert femte minutt, med registrering av viktige tilstandsendringer.\n• Loggopplastinger begrenses og får lengre ventetid ved feil.\n• Loggformatering flyttes til bakgrunnstråden.\n• Merk feil koordinerer maksimalt fire andre radioer i samme kanal.\n• Utviklingsbygg: full Flight Recorder er ikke ferdig."
+  },
+  {
     "versionCode": 1056,
     "versionName": "0.3.26",
     "notes": "• TX-forsterkning fra −12 til +12 dB.\n• To valg for varmere sendelyd med mindre diskant.\n• Standard: 0 dB og EQ av."
