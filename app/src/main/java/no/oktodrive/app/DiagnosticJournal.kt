@@ -21,6 +21,33 @@ internal object DiagnosticJournal {
     private const val ISSUE_LIMIT = 8_000_000L
     private const val ISSUE_FILES = 8
     private val lineBreaks = Regex("[\\r\\n]")
+    // Owned exclusively by the journal worker. No audio buffers or PCM are retained.
+    private data class History(val at: Long, val line: String)
+    private val history = java.util.ArrayDeque<History>()
+    private const val HISTORY_CHARS = 262144
+    private const val HISTORY_MS = 150000L
+    private var historyChars = 0
+    private var historyDropped = 0L
+    private var lastAutomaticCapture = -300000L
+    private fun remember(at: Long, line: String) {
+        history.addLast(History(at, line))
+        historyChars += line.length
+        while (history.isNotEmpty() &&
+            (historyChars > HISTORY_CHARS || at - history.peekFirst().at > HISTORY_MS)) {
+            historyChars -= history.removeFirst().line.length
+            historyDropped++
+        }
+    }
+    private fun routine(message: String): Boolean {
+        // The connection adds a session prefix to audio diagnostic messages.
+        val body = if (message.startsWith("session=")) message.substringAfter(' ') else message
+        return listOf("RX packet=", "TX Opus frames handed", "RX_TIMING ", "TX_TIMING ",
+            "TX_STAGES ", "TX level ", "RX level ", "RX_LEVEL ", "RX_AGC ").any { body.startsWith(it) }
+    }
+    private fun automaticTrigger(message: String): Boolean =
+        message.contains("queue overflow", ignoreCase = true) ||
+        message.contains("PTT rejected") || message.contains("RX AudioTrack stalled") ||
+        message.contains("UI_STALL delayMs=")
     fun write(context: Context, message: String) {
         val app = context.applicationContext
         val utc = System.currentTimeMillis()
@@ -28,6 +55,12 @@ internal object DiagnosticJournal {
         worker.execute {
             runCatching {
                 val line = "${Instant.ofEpochMilli(utc)} v${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} appSession=$processSession monoMs=$mono " + message.take(1000).replace(lineBreaks, " ") + "\n"
+                remember(utc, line)
+                if (automaticTrigger(message) && mono - lastAutomaticCapture >= 300000L) {
+                    lastAutomaticCapture = mono
+                    captureIssue(app, java.util.UUID.randomUUID().toString(), utc, "", "automatic", false) {}
+                }
+                if (routine(message)) return@execute
                 val file = File(app.noBackupFilesDir, "ts-diagnostics.log")
                 val previous = File(app.noBackupFilesDir, "ts-diagnostics.previous.log")
                 if (file.length() >= LIMIT) {
@@ -111,10 +144,13 @@ internal object DiagnosticJournal {
         val destination = File(app.noBackupFilesDir, "issue-window-$id.log")
         val temporary = File(app.noBackupFilesDir, "issue-window-$id.tmp")
         runCatching {
-            val snapshot = read(app).lineSequence().filter { line ->
+            val diskLines = readDisk(app).lineSequence().filter { line ->
                 val time = runCatching { Instant.parse(line.substringBefore(' ')).toEpochMilli() }.getOrNull()
                 time != null && time in first..last
-            }.joinToString("\n", postfix = "\n")
+            }.toList()
+            val memoryLines = history.filter { it.at in first..last }.map { it.line.trimEnd('\n') }
+            val snapshot = (diskLines + memoryLines).distinct().sortedBy { it.substringBefore(' ') }
+                .joinToString("\n", postfix = "\n")
             FileOutputStream(temporary).use {
                 it.write(snapshot.toByteArray(Charsets.UTF_8))
                 it.fd.sync()
@@ -196,6 +232,7 @@ internal object DiagnosticJournal {
         true
     }.getOrDefault(false)
     private var crashInstalled = false
-    fun read(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
+    private fun readDisk(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
         .joinToString("\n") { name -> runCatching { File(context.noBackupFilesDir, name).readText() }.getOrDefault("") }
+    fun read(context: Context): String = readDisk(context)
 }
