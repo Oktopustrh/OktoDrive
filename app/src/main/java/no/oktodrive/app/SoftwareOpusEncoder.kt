@@ -9,8 +9,15 @@ internal class SoftwareOpusEncoder(private val requestedBitrate: Int = 24000) {
         bitrate = requestedBitrate.coerceIn(12000, 48000)
         complexity = 3
     }
+    private val resetMethod = encoder.javaClass.methods.firstOrNull {
+        it.parameterTypes.isEmpty() && it.name.equals("resetState", ignoreCase = true)
+    }
     private val samples = ShortArray(960)
     private val packet = ByteArray(1275)
+
+    fun targetBitrate(): Int = requestedBitrate.coerceIn(12000, 48000)
+    fun supportsResetState(): Boolean = resetMethod != null
+    fun tryResetState(): Boolean = runCatching { resetMethod?.invoke(encoder); resetMethod != null }.getOrDefault(false)
 
     fun diagnostics(): String {
         val names = listOf("getBitrate","getComplexity","getUseVBR","getUseConstrainedVBR","getUseInbandFEC","getUseDTX","getPacketLossPercent","getBandwidth","getMaxBandwidth","getApplication","getSignalType","getLookahead")
@@ -18,7 +25,7 @@ internal class SoftwareOpusEncoder(private val requestedBitrate: Int = 24000) {
             val value = runCatching { encoder.javaClass.methods.firstOrNull { it.name.equals(name,ignoreCase=true) && it.parameterTypes.isEmpty() }?.invoke(encoder) }.getOrNull()
             "$name=${value ?: "unavailable"}"
         }
-        return "OPUS_SETTINGS requested=$requestedBitrate sampleRate=48000 channels=1 frameMs=20 $values"
+        return "OPUS_SETTINGS requested=$requestedBitrate sampleRate=48000 channels=1 frameMs=20 resetState=${supportsResetState()} $values"
     }
 
     fun encode(pcm: ByteArray): ByteArray {

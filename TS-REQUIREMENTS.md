@@ -24,10 +24,11 @@ The current pilot is the `ts-0.3.38` release at `0c7d5432c49d717cc387459f9d4c2d4
 OktoDrive uses TS3J for TeamSpeak transport and Concentus for a 48 kHz mono, VOIP,
 20 ms software Opus path. The current `SoftwareOpusEncoder` sets bitrate and
 complexity=3; it logs the effective VBR/CVBR/DTX/FEC/packet-loss/bandwidth getters
-without changing their library defaults. A new encoder instance is created for
-each PTT, which resets all encoder state. Capture is a dedicated audio-priority
-thread feeding a bounded queue of eight encoded packets, dropping the oldest
-packet when full.
+without changing their library defaults. TX now keeps one pre-initialized Opus
+encoder per connected session and reuses it between bursts, with reset-state
+attempts logged at burst start and fallback recreation if reset reports failure.
+Capture is a dedicated audio-priority thread feeding a bounded queue of eight
+encoded packets, dropping the oldest packet when full.
 
 Reference sources were checked without copying implementation code:
 

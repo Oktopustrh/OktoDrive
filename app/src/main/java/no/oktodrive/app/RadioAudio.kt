@@ -53,6 +53,13 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile var txGainDb = 0
     @Volatile var txEqDb = 0
     @Volatile var bitrate = 24000
+        set(value) {
+            val normalized = TxEncoderPolicy.normalizedBitrate(value)
+            field = normalized
+            if (TxEncoderPolicy.shouldPreinitialize(running, talking, breakSending)) {
+                ensureSessionEncoder(normalized, "bitrate-change")
+            }
+        }
     @Volatile private var playbackEpoch = 0
     private val removed = java.util.concurrent.ConcurrentLinkedQueue<Int>()
     @Volatile private var collisionSpeech: Pair<Int, Long>? = null
@@ -71,9 +78,55 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile private var generation = 0
     @Volatile private var recording: AudioRecord? = null
     private val lifecycleWatchdog = Executors.newSingleThreadScheduledExecutor()
+    private val encoderLock = Any()
+    @Volatile private var sessionEncoder: SoftwareOpusEncoder? = null
+    @Volatile private var sessionEncoderBitrate = -1
     private var playbackThread: Thread? = null
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
+    private fun ensureSessionEncoder(targetBitrate: Int, reason: String): SoftwareOpusEncoder {
+        synchronized(encoderLock) {
+            val normalized = TxEncoderPolicy.normalizedBitrate(targetBitrate)
+            val current = sessionEncoder
+            if (current != null && sessionEncoderBitrate == normalized) return current
+            return createSessionEncoderLocked(normalized, reason)
+        }
+    }
+    private fun createSessionEncoderLocked(normalizedBitrate: Int, reason: String): SoftwareOpusEncoder {
+        val initStarted = System.nanoTime()
+        val created = SoftwareOpusEncoder(normalizedBitrate)
+        sessionEncoder = created
+        sessionEncoderBitrate = created.targetBitrate()
+        log(
+            "TX_ENCODER_INIT reason=$reason bitrate=${created.targetBitrate()} initUs=${(System.nanoTime() - initStarted) / 1000} " +
+                "resetStateSupported=${created.supportsResetState()}"
+        )
+        return created
+    }
+    private fun prepareEncoderBurst(targetBitrate: Int, reason: String): SoftwareOpusEncoder {
+        synchronized(encoderLock) {
+            val normalized = TxEncoderPolicy.normalizedBitrate(targetBitrate)
+            val encoder = if (sessionEncoder != null && sessionEncoderBitrate == normalized) {
+                sessionEncoder!!
+            } else {
+                createSessionEncoderLocked(normalized, reason)
+            }
+            val resetStarted = System.nanoTime()
+            val resetApplied = encoder.tryResetState()
+            val resetUs = (System.nanoTime() - resetStarted) / 1000
+            val resetSupported = encoder.supportsResetState()
+            if (TxEncoderPolicy.shouldRecreateForResetFailure(resetSupported, resetApplied)) {
+                val recreated = createSessionEncoderLocked(normalized, "$reason-reset-fallback")
+                log("TX_ENCODER_RESET reason=$reason bitrate=${recreated.targetBitrate()} state=fallback_recreate resetUs=$resetUs")
+                return recreated
+            }
+            log(
+                "TX_ENCODER_RESET reason=$reason bitrate=${encoder.targetBitrate()} " +
+                    "state=${if (resetApplied) "applied" else if (resetSupported) "failed" else "unsupported"} resetUs=$resetUs"
+            )
+            return encoder
+        }
+    }
     override fun getCodec() = CodecType.OPUS_VOICE
     @Volatile private var locallySilent = false
     @Synchronized fun setLocalSilence(value: Boolean) {
@@ -111,6 +164,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     fun attach(socket: LocalTeamspeakClientSocket) {
         client = socket
         running = true
+        ensureSessionEncoder(bitrate, "session-attach")
         log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
         socket.setVoiceHandler { packet ->
             if (running && !locallySilent && packet.codecData.isNotEmpty() && packet.clientId != socket.clientId) {
@@ -243,7 +297,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         captureThread = Thread({
             var success = false
             try {
-                val encoder = SoftwareOpusEncoder(bitrate)
+                val encoder = prepareEncoderBurst(bitrate, "break")
                 for (frame in 0 until 44) {
                     val pcm = ByteArray(1920)
                     if (frame % 11 < 6) {
@@ -394,7 +448,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             if (!talking || token != generation || !running) return
             record.startRecording()
             log("TX_MIC_STARTED elapsedMs=${android.os.SystemClock.elapsedRealtime()-startup}")
-            val software = SoftwareOpusEncoder(sendBitrate)
+            val software = prepareEncoderBurst(sendBitrate, "ptt")
             log(software.diagnostics())
             log("TX encoder=software frameMs=20 tailDrainMs=200")
             log("TX capture actualSampleRate=${record.sampleRate} channels=${record.channelCount} format=${record.audioFormat} bufferFrames=${record.bufferSizeInFrames}")
@@ -478,6 +532,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         running = false; release(); txTrace?.finish(); txDrainUntil = 0; outgoing.clear(); incoming.clear()
         client?.setVoiceHandler(null); client?.setMicrophone(null)
         txPayloadRate.flush(); txEncodedRate.flush(); rxPayloadRates.values.forEach { it.flush() }; rxPayloadRates.clear()
+        synchronized(encoderLock) {
+            sessionEncoder = null
+            sessionEncoderBitrate = -1
+        }
         lifecycleWatchdog.shutdownNow()
         captureThread?.takeIf { it !== Thread.currentThread() }?.let { thread ->
             thread.interrupt()
