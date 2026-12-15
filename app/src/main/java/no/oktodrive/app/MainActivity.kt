@@ -903,9 +903,6 @@ class MainActivity : Activity() {
                 val identity = client?.speakerIdentity(voice.first).orEmpty()
                 val resolved = client?.speakerName(voice.first).orEmpty()
                 lastVoiceName = lastSpeakerName.update(voice.first, identity, resolved)
-            } else {
-                lastSpeakerName.clear()
-                lastVoiceName = ""
             }
             if (::serverCountText.isInitialized) {
                 val visible = prefs.getBoolean("show_counts", true)
@@ -921,14 +918,9 @@ class MainActivity : Activity() {
                 mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
                 voiceActive -> lastVoiceName
+                lastVoiceName.isNotBlank() -> lastVoiceName
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
-            }
-            if (::speakerCaption.isInitialized) {
-                val showSpeaker = voiceActive && !afkPending && !mutedSpeaker &&
-                    client?.isTransmitting() != true
-                speakerCaption.visibility = if (showSpeaker && prefs.getString("device_profile", "") != "handheld") View.VISIBLE else View.GONE
-                speakerCaption.text = "SNAKKER NÅ"
             }
             if (::speakerText.isInitialized) {
                 if (speakerText.text.toString() != label) speakerText.text = label
@@ -1276,7 +1268,6 @@ class MainActivity : Activity() {
 
     private lateinit var serverCountText: TextView
     private lateinit var channelCountText: TextView
-    private lateinit var speakerCaption: TextView
     private val favoriteHints = mutableListOf<TextView>()
     private val touchPresets = mutableListOf<Button>()
     private fun refreshTouchPresets() {
@@ -1773,11 +1764,7 @@ class MainActivity : Activity() {
         val speakerRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
         speakerRow.addView(channelCountText, LinearLayout.LayoutParams(dp(76), dp(64)))
-        val speakerBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        speakerCaption = text("SNAKKER NÅ", 12f, muted).apply { gravity = Gravity.CENTER; visibility = View.GONE }
-        speakerBlock.addView(speakerCaption)
-        speakerBlock.addView(speakerText)
-        speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        speakerRow.addView(speakerText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val speakerBalance = View(this)
         speakerRow.addView(speakerBalance, LinearLayout.LayoutParams(dp(76), 1))
         channelAndSpeaker.addView(speakerRow)
@@ -1893,7 +1880,6 @@ class MainActivity : Activity() {
             pttButton.visibility = if (mobile) View.VISIBLE else View.GONE
             pttButton.minHeight = dp(if (mobile) 100 else 82)
             touchPresets.forEach { it.layoutParams.height = dp(if (handheld) 36 else 56); it.maxLines = if (handheld) 1 else 2; it.minHeight = 0; it.minimumHeight = 0; it.minWidth = 0; it.minimumWidth = 0 }
-            if (handheld) speakerCaption.visibility = View.GONE
             mobileArrows.visibility = if (mobile) View.VISIBLE else View.GONE
             channelBalance.visibility = if (mobile) View.GONE else View.VISIBLE
             touchPresetRow.visibility = if (touchProfile) View.VISIBLE else View.GONE

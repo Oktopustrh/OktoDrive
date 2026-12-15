@@ -10,6 +10,7 @@ import com.github.manevolent.ts3j.enums.CodecType
 import com.github.manevolent.ts3j.protocol.socket.client.LocalTeamspeakClientSocket
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Foreground-only experimental voice path, 48 kHz mono PCM. */
@@ -78,6 +79,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile private var generation = 0
     @Volatile private var recording: AudioRecord? = null
     private val lifecycleWatchdog = Executors.newSingleThreadScheduledExecutor()
+    private val captureRecovery = Executors.newSingleThreadExecutor()
+    private val captureStopInProgress = AtomicBoolean(false)
     private val encoderLock = Any()
     @Volatile private var sessionEncoder: SoftwareOpusEncoder? = null
     @Volatile private var sessionEncoderBitrate = -1
@@ -87,6 +90,32 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private var playbackThread: Thread? = null
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
+    private fun requestCaptureStop(reason: String) {
+        val record = recording
+        val thread = captureThread
+        if (!TxCaptureRecoveryPolicy.shouldRequestAsyncStop(record != null, thread?.isAlive == true)) return
+        if (!captureStopInProgress.compareAndSet(false, true)) return
+        captureRecovery.execute {
+            try {
+                log("TX_CAPTURE_STOP reason=$reason")
+                runCatching { record?.stop() }
+                runCatching { record?.release() }
+                if (recording === record) recording = null
+                thread?.interrupt()
+                thread?.takeIf { it !== Thread.currentThread() }?.let { active ->
+                    runCatching { active.join(500) }
+                    if (active.isAlive) {
+                        log("TX_CAPTURE_STOP reason=$reason timeoutMs=500")
+                        runCatching { active.interrupt() }
+                    } else if (captureThread === active) {
+                        captureThread = null
+                    }
+                }
+            } finally {
+                captureStopInProgress.set(false)
+            }
+        }
+    }
     private fun ensureSessionEncoder(targetBitrate: Int, reason: String): SoftwareOpusEncoder {
         synchronized(encoderLock) {
             val normalized = TxEncoderPolicy.normalizedBitrate(targetBitrate)
@@ -306,7 +335,23 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     )
     @Synchronized fun sendBreak(done: (Boolean) -> Unit): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!running || locallySilent || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED" || now - lastBreak < 15000L) return false
+        val connected = client?.state?.toString() == "CONNECTED"
+        val cooldownPassed = now - lastBreak >= 15000L
+        if (!TxCaptureRecoveryPolicy.canStartBreak(
+                running = running,
+                talking = talking,
+                locallySilent = locallySilent,
+                connected = connected,
+                cooldownPassed = cooldownPassed,
+                recordingActive = recording != null,
+                captureStopInProgress = captureStopInProgress.get()
+            )
+        ) {
+            if (TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
+                requestCaptureStop("break-rejected")
+            }
+            return false
+        }
         lastBreak = now
         breakOverrideUntil = 0
         outgoing.clear(); txDrainUntil = 0; talking = true; breakSending = true
@@ -351,7 +396,25 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     }
     @Volatile private var silenceTest = false
     @Synchronized fun press(digitalSilence: Boolean = false): Boolean {
-        if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
+        val connected = client?.state?.toString() == "CONNECTED"
+        val canStart = TxCaptureRecoveryPolicy.canStartPtt(
+            running = running,
+            talking = talking,
+            locallySilent = locallySilent,
+            connected = connected,
+            recordingActive = recording != null,
+            captureStopInProgress = captureStopInProgress.get()
+        )
+        if (!canStart) {
+            if (TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
+                requestCaptureStop("ptt-rejected")
+            }
+            log(
+                "PTT rejected: running=$running talking=$talking recordingActive=${recording != null} " +
+                    "captureStopInProgress=${captureStopInProgress.get()} captureAlive=${captureThread?.isAlive} state=${client?.state}"
+            )
+            return false
+        }
         if (!digitalSilence && pttBlocked()) { log("PTT blocked: channel busy"); return false }
         breakOverrideUntil = 0
         txDrainUntil = 0; outgoing.clear(); captureReady = false; talking = true; val token = ++generation
@@ -390,7 +453,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
         }
         talking = false; generation++
-        captureThread?.interrupt()
+        requestCaptureStop("release")
         log("PTT released; TX total=${tx.get()}")
     }
     private fun disableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
@@ -409,7 +472,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         val clock = android.os.SystemClock::elapsedRealtime
         val deadline = clock() + 10_000L
         try {
-            val encoder = SoftwareOpusEncoder(bitrate)
+            val encoder = prepareEncoderBurst(bitrate, "digital-silence")
             log(encoder.diagnostics())
             val silence = ByteArray(1920)
             captureReady = true
@@ -560,6 +623,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             sessionEncoderBurstCount = 0
         }
         lifecycleWatchdog.shutdownNow()
+        requestCaptureStop("close")
         captureThread?.takeIf { it !== Thread.currentThread() }?.let { thread ->
             thread.interrupt()
             runCatching { thread.join(500) }
@@ -577,6 +641,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             runCatching { thread.join(500) }
             if (thread.isAlive) log("Audio close playback thread still stopping after 500ms")
         }
+        captureRecovery.shutdownNow()
         log("Audio closed RX=${rx.get()} TX=${tx.get()}")
     }
 }
