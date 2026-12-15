@@ -506,7 +506,7 @@ internal class TeamSpeakConnection(private val context: Context) {
                         note("TS3J_TRANSPORT $sample")
                     }, 10, 10, TimeUnit.SECONDS)
                     command("channelsubscribeall") { client.subscribeAll() }
-                    runCatching { RadioAudio(::note).also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
+                    runCatching { RadioAudio(::note) { context.resources.openRawResource(R.raw.oktodrive_break).use { it.readBytes() } }.also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
                     RemoteDiagnostics.connected(context)
                     eventSnapshot()
                 } catch (e: Exception) {

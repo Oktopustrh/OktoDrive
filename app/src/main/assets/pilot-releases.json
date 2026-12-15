@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1072,
+    "versionName": "0.3.42",
+    "notes": "• Ny BREAK-lyd fra godkjent WAV-opptak.\n• Større Merk feil-knapp under pilotperioden.\n• V V med tydelig mellomrom. Øvrig radiofunksjon uendret."
+  },
+  {
     "versionCode": 1071,
     "versionName": "0.3.41",
     "notes": "• Større og tydeligere P1–P4-visning på TM7.\n• Større P1–P4-trykkområder på B8000/F25, fortsatt på én rad.\n• BREAK-plassering, kanalvisning, TX-lyd og øvrig radiofunksjon er beholdt."

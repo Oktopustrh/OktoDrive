@@ -1303,7 +1303,7 @@ class MainActivity : Activity() {
         if (programmed == "afk" || slot == 4 && programmed == null) return "AFK"
         val id = programmed?.removePrefix("channel:")?.toIntOrNull() ?: prefs.getInt("favorite_$slot", -1)
         val name = latestSnapshot?.channels?.firstOrNull { it.id == id }?.name ?: return "–"
-        return when { name.equals("Veiens Venner", true) -> "VV"; name.equals("Følgebil 1", true) -> "F1"; name.equals("Konvoi 1", true) -> "C1"; name.equals("AFK", true) -> "AFK"; else -> name.take(10) }
+        return when { name.equals("Veiens Venner", true) -> "V V"; name.equals("Følgebil 1", true) -> "F1"; name.equals("Konvoi 1", true) -> "C1"; name.equals("AFK", true) -> "AFK"; else -> name.take(10) }
     }
     private fun applyScreenSettings() {
         if (prefs.getBoolean("keep_awake", true)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1665,7 +1665,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             addView(txShortcut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-            addView(marker, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+            addView(marker, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96)))
         }
         txShortcut.minHeight = 0
         txShortcut.minimumHeight = 0
@@ -1927,7 +1927,7 @@ class MainActivity : Activity() {
                 else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             shortcuts.layoutParams = LinearLayout.LayoutParams(if (fixedCompact) dp(104) else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END }
             txShortcut.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 40 else 48)
-            marker.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 40 else 48)
+            marker.layoutParams.height = dp(96)
             serverCountText.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 42 else 56)
             channelCountText.layoutParams.height = dp(if (handheld) 34 else if (fixedCompact) 42 else 64)
             speakerGap.layoutParams.height = dp(if (handheld || fixedCompact) 2 else 10)

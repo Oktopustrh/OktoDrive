@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Foreground-only experimental voice path, 48 kHz mono PCM. */
-internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
+internal class RadioAudio(private val log: (String) -> Unit, private val breakWave: () -> ByteArray = { error("BREAK resource unavailable") }) : Microphone {
     private data class Frame(val sender: Int, val data: ByteArray, val codec: CodecType, val sequence: Int, val receivedAt: Long)
     private val incoming = ArrayBlockingQueue<Frame>(256)
     private val outgoing = ArrayBlockingQueue<ByteArray>(8)
@@ -359,15 +359,35 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             var success = false
             try {
                 val encoder = prepareEncoderBurst(bitrate, "break")
-                for (frame in 0 until 44) {
-                    val pcm = ByteArray(1920)
-                    if (frame % 11 < 6) {
-                        for (i in 0 until 960) {
-                            val sample = (kotlin.math.sin(2.0 * Math.PI * 850.0 * (frame * 960 + i) / 48000.0) * 3500).toInt()
-                            pcm[i * 2] = sample.toByte()
-                            pcm[i * 2 + 1] = (sample shr 8).toByte()
+                val wave = breakWave()
+                val buffer = java.nio.ByteBuffer.wrap(wave).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                fun tag(offset: Int) = String(wave, offset, 4, Charsets.US_ASCII)
+                require(wave.size >= 44 && tag(0) == "RIFF" && tag(8) == "WAVE")
+                var offset = 12
+                var validFormat = false
+                var samples: ByteArray? = null
+                while (offset <= wave.size - 8) {
+                    val size = buffer.getInt(offset + 4)
+                    val start = offset + 8
+                    require(size >= 0 && size <= wave.size - start)
+                    when (tag(offset)) {
+                        "fmt " -> {
+                            require(size >= 16)
+                            validFormat = buffer.getShort(start).toInt() == 1 &&
+                                buffer.getShort(start + 2).toInt() == 1 &&
+                                buffer.getInt(start + 4) == 48000 &&
+                                buffer.getShort(start + 12).toInt() == 2 &&
+                                buffer.getShort(start + 14).toInt() == 16
                         }
+                        "data" -> samples = wave.copyOfRange(start, start + size)
                     }
+                    offset = start + size + (size and 1)
+                }
+                val source = requireNotNull(samples)
+                require(validFormat && source.isNotEmpty() && source.size % 2 == 0)
+                for (start in source.indices step 1920) {
+                    val pcm = ByteArray(1920)
+                    source.copyInto(pcm, 0, start, minOf(start + pcm.size, source.size))
                     val encoded = encoder.encode(pcm)
                     synchronized(this) {
                         if (!running || !talking || token != generation) throw InterruptedException()
