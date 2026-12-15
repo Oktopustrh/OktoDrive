@@ -2,11 +2,29 @@ name: Android build
 on:
   push:
   pull_request:
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  build:
+  tls-chains:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    steps:
+      - name: Inspect public GitHub download certificate chains
+        shell: python
+        run: |
+          import subprocess
+          for host in ['api.github.com', 'github.com', 'release-assets.githubusercontent.com']:
+              print('TLS HOST', host, flush=True)
+              chain = subprocess.run(['openssl', 's_client', '-connect', host+':443', '-servername', host, '-showcerts'], input=b'', capture_output=True, timeout=20, check=True).stdout
+              pkcs = subprocess.run(['openssl', 'crl2pkcs7', '-nocrl', '-certfile', '/dev/stdin'], input=chain, capture_output=True, check=True).stdout
+              subprocess.run(['openssl', 'pkcs7', '-print_certs', '-noout'], input=pkcs, check=True)
+  build:
+    needs: tls-chains
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -26,13 +44,97 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Upload debug APK
-        if: success()
+          "$SDKMANAGER" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - name: Build pinned TS3J from source
+        run: |
+          git clone https://github.com/Manevolent/ts3j.git "$RUNNER_TEMP/ts3j"
+          git -C "$RUNNER_TEMP/ts3j" checkout --detach db57d60c989e399626aa16d921390f5033e6cdeb
+          test -f "$RUNNER_TEMP/ts3j/LICENSE"
+          git -C "$RUNNER_TEMP/ts3j" apply --check "$GITHUB_WORKSPACE/tools/ts3j/transport-diagnostics.patch"
+          git -C "$RUNNER_TEMP/ts3j" apply "$GITHUB_WORKSPACE/tools/ts3j/transport-diagnostics.patch"
+          for attempt in 1 2 3; do
+            if mvn -B -U -f "$RUNNER_TEMP/ts3j/pom.xml" -DskipTests install; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 30))"
+            fi
+          done
+          exit 1
+      - name: Configure persistent TS signing if available
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OKTODRIVE_KEYSTORE_BASE64 }}
+          OKTODRIVE_STORE_PASSWORD: ${{ secrets.OKTODRIVE_STORE_PASSWORD }}
+          OKTODRIVE_KEY_ALIAS: ${{ secrets.OKTODRIVE_KEY_ALIAS }}
+          OKTODRIVE_KEY_PASSWORD: ${{ secrets.OKTODRIVE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$OKTODRIVE_STORE_PASSWORD" ] && [ -n "$OKTODRIVE_KEY_ALIAS" ] && [ -n "$OKTODRIVE_KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/oktodrive.jks"
+            echo "OKTODRIVE_KEYSTORE_PATH=$RUNNER_TEMP/oktodrive.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Persistent signing unavailable; APK is a diagnostic debug build only, not eligible for in-app releases."
+          fi
+      - name: Build and test signed release APK
+        env:
+          OKTODRIVE_TS_TEST_PASSWORD: ""
+          OKTODRIVE_STORE_PASSWORD: ${{ secrets.OKTODRIVE_STORE_PASSWORD }}
+          OKTODRIVE_KEY_ALIAS: ${{ secrets.OKTODRIVE_KEY_ALIAS }}
+          OKTODRIVE_KEY_PASSWORD: ${{ secrets.OKTODRIVE_KEY_PASSWORD }}
+        run: |
+          test -n "$OKTODRIVE_KEYSTORE_PATH"
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest :app:testReleaseUnitTest :app:lintRelease || {
+            cat app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/lint-results-release.txt 2>/dev/null || true
+            exit 1
+          }
+      - name: Verify APK supports Android 7
+        id: verify_apk
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | tee "$RUNNER_TEMP/oktodrive-badging.txt"
+          grep -q "sdkVersion:'24'" "$RUNNER_TEMP/oktodrive-badging.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 24 --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Enable KVM for Android 7 emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test release startup, audio and GitHub HTTPS on Android 7
+        id: android7
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 24
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb wait-for-device
+            adb install -r app/build/outputs/apk/release/app-release.apk
+            adb install -r app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+            adb shell pm grant no.oktodrive.ts android.permission.RECORD_AUDIO
+            adb shell am instrument -w -e class no.oktodrive.app.Android7CompatibilityTest no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/android7-test-results.txt"
+            adb logcat -d -s OktoDriveTlsTest:I '*:S'
+            grep -q 'OK (10 tests)' "$RUNNER_TEMP/android7-test-results.txt"
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#triggerJavaCrash no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/crash-java-trigger.txt" || true
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#verifyJavaRecovery no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/crash-java-recovery.txt"
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/crash-java-recovery.txt"
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#triggerNativeCrash no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/crash-native-trigger.txt" || true
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#verifyNativeRecovery no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/crash-native-recovery.txt"
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/crash-native-recovery.txt"
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#triggerUnexplainedStop no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/crash-stop-trigger.txt" || true
+            adb shell am instrument -w -e class no.oktodrive.app.CrashRecoveryTest#verifyUnexplainedStop no.oktodrive.ts.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/crash-stop-recovery.txt"
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/crash-stop-recovery.txt"
+      - name: Upload signed APK and test results
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: oktodrive-debug-apk
-          archive: false
-          path: app/build/outputs/apk/debug/*.apk
+          name: oktodrive-pilot-ts-${{ github.run_number }}-signed
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/test-results/testReleaseUnitTest/*.xml
+            app/build/reports/lint-results-release.html
+            ${{ runner.temp }}/android7-test-results.txt
+            ${{ runner.temp }}/crash-*.txt
+      - name: Publish TS update
+        if: ${{ success() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/ts-') && steps.verify_apk.outcome == 'success' && steps.android7.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/publish_ts.py
