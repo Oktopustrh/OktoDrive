@@ -64,6 +64,11 @@ documented override. TS3 clients may still begin speaking concurrently before a
 voice packet reaches this device, so the 0–network-latency race cannot be removed
 client-side; final permission remains server-controlled.
 
+Telemetry is automatic during ordinary use and does not require drivers to run
+fixed-interval stopwatch tests. Journal entries include idle-before-PTT timing,
+encoder init/reset/reuse with encoder age and burst counters, capture-start,
+first PCM/encode/handoff, queue overflows and watchdog recovery events.
+
 Pilot verification must separately record cold/warm press-to-first-PCM,
 first-encoded and first-handoff timings, TX queue drops/age, capture timeout and
 recovery, release after touch cancel/focus loss, simultaneous PTT, reconnect, and

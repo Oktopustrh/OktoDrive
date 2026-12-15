@@ -81,6 +81,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val encoderLock = Any()
     @Volatile private var sessionEncoder: SoftwareOpusEncoder? = null
     @Volatile private var sessionEncoderBitrate = -1
+    @Volatile private var sessionEncoderCreatedAt = 0L
+    @Volatile private var sessionEncoderResetCount = 0
+    @Volatile private var sessionEncoderBurstCount = 0
     private var playbackThread: Thread? = null
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
@@ -93,10 +96,14 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         }
     }
     private fun createSessionEncoderLocked(normalizedBitrate: Int, reason: String): SoftwareOpusEncoder {
+        val now = android.os.SystemClock.elapsedRealtime()
         val initStarted = System.nanoTime()
         val created = SoftwareOpusEncoder(normalizedBitrate)
         sessionEncoder = created
         sessionEncoderBitrate = created.targetBitrate()
+        sessionEncoderCreatedAt = now
+        sessionEncoderResetCount = 0
+        sessionEncoderBurstCount = 0
         log(
             "TX_ENCODER_INIT reason=$reason bitrate=${created.targetBitrate()} initUs=${(System.nanoTime() - initStarted) / 1000} " +
                 "resetStateSupported=${created.supportsResetState()}"
@@ -111,18 +118,28 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             } else {
                 createSessionEncoderLocked(normalized, reason)
             }
+            val now = android.os.SystemClock.elapsedRealtime()
+            val ageMs = if (sessionEncoderCreatedAt == 0L) -1 else now - sessionEncoderCreatedAt
+            val burstNumber = sessionEncoderBurstCount + 1
             val resetStarted = System.nanoTime()
             val resetApplied = encoder.tryResetState()
             val resetUs = (System.nanoTime() - resetStarted) / 1000
             val resetSupported = encoder.supportsResetState()
             if (TxEncoderPolicy.shouldRecreateForResetFailure(resetSupported, resetApplied)) {
                 val recreated = createSessionEncoderLocked(normalized, "$reason-reset-fallback")
-                log("TX_ENCODER_RESET reason=$reason bitrate=${recreated.targetBitrate()} state=fallback_recreate resetUs=$resetUs")
+                sessionEncoderBurstCount = burstNumber
+                log(
+                    "TX_ENCODER_RESET reason=$reason bitrate=${recreated.targetBitrate()} state=fallback_recreate resetUs=$resetUs " +
+                        "encoderAgeMs=$ageMs burst=$burstNumber resets=$sessionEncoderResetCount"
+                )
                 return recreated
             }
+            sessionEncoderBurstCount = burstNumber
+            if (resetApplied) sessionEncoderResetCount += 1
             log(
                 "TX_ENCODER_RESET reason=$reason bitrate=${encoder.targetBitrate()} " +
-                    "state=${if (resetApplied) "applied" else if (resetSupported) "failed" else "unsupported"} resetUs=$resetUs"
+                    "state=${if (resetApplied) "applied" else if (resetSupported) "failed" else "unsupported"} resetUs=$resetUs " +
+                    "encoderAgeMs=$ageMs burst=$burstNumber resets=$sessionEncoderResetCount"
             )
             return encoder
         }
@@ -342,15 +359,17 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         txTrace?.finish()
         txPayloadRate.flush(); txEncodedRate.flush()
         val now = android.os.SystemClock.elapsedRealtime()
+        val idleBeforeMs = if (previousPttRelease == 0L) -1 else now - previousPttRelease
+        log("PTT_START reason=${if (digitalSilence) "digital-silence" else "voice"} idleBeforeMs=$idleBeforeMs")
         val trace = TxBurstTrace(android.os.SystemClock::elapsedRealtime, log,
-            if (previousPttRelease == 0L) -1 else now - previousPttRelease)
+            idleBeforeMs)
         txTrace = trace
         val source = if (txUseMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
         val speexDb = txSpeexDb
         captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token, source, speexDb, trace) }, "TS-capture").apply { start() }
         lifecycleWatchdog.schedule({
             if (running && talking && token == generation && !captureReady) {
-                log("PTT capture timeout after 1500ms; recovering")
+                log("PTT capture timeout after 1500ms idleBeforeMs=$idleBeforeMs; recovering")
                 release()
             }
         }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -448,6 +467,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             if (!talking || token != generation || !running) return
             record.startRecording()
             log("TX_MIC_STARTED elapsedMs=${android.os.SystemClock.elapsedRealtime()-startup}")
+            trace.captureStarted()
             val software = prepareEncoderBurst(sendBitrate, "ptt")
             log(software.diagnostics())
             log("TX encoder=software frameMs=20 tailDrainMs=200")
@@ -535,6 +555,9 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         synchronized(encoderLock) {
             sessionEncoder = null
             sessionEncoderBitrate = -1
+            sessionEncoderCreatedAt = 0L
+            sessionEncoderResetCount = 0
+            sessionEncoderBurstCount = 0
         }
         lifecycleWatchdog.shutdownNow()
         captureThread?.takeIf { it !== Thread.currentThread() }?.let { thread ->
