@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1073,
+    "versionName": "0.3.43",
+    "notes": "• Ny BREAK-varsellyd 1C.\n• Lokalt dobbeltpip ved avvist PTT, også mens mikrofonen frigjøres.\n• Siste talers navn beholdes i hvitt.\n• Forsøk på krasjretting: én eier av AudioRecord-frigjøring ved normal PTT-stopp. Må testes på fysisk radio."
+  },
+  {
     "versionCode": 1072,
     "versionName": "0.3.42",
     "notes": "• Ny BREAK-lyd fra godkjent WAV-opptak.\n• Større Merk feil-knapp under pilotperioden.\n• V V med tydelig mellomrom. Øvrig radiofunksjon uendret."

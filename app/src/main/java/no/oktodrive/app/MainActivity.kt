@@ -122,9 +122,8 @@ class MainActivity : Activity() {
             return false
         }
         if (tsBusy || !connection.connected()) return false
-        val blocked = connection.pttBlocked()
-        val accepted = connection.pressPtt()
-        if (!accepted && (blocked || connection.pttBlocked())) {
+        val accepted = if (connection.pttBlocked()) false else connection.pressPtt()
+        if (!accepted) {
             pttNeedsRelease = true
             playBlockedPttTone()
         }
@@ -132,7 +131,7 @@ class MainActivity : Activity() {
     }
     private fun playBlockedPttTone() {
         runCatching {
-            val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
+            val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 75)
             val handler = android.os.Handler(android.os.Looper.getMainLooper())
             tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 80)
             handler.postDelayed({ tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 80) }, 140)
@@ -930,7 +929,7 @@ class MainActivity : Activity() {
                 mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
                 voiceActive -> lastVoiceName
-                mumbleConnected -> "Lytter …"
+                mumbleConnected -> lastVoiceName.ifBlank { "Lytter …" }
                 else -> "Ikke tilkoblet"
             }
             if (::speakerText.isInitialized) {
@@ -1075,7 +1074,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 tsBusy = false
                 if (isDestroyed || ts !== client) return@runOnUiThread
-                result.onSuccess { renderTsSnapshot(it) }.onFailure {
+                result.onSuccess { lastSpeakerName.clear(); lastVoiceName = ""; renderTsSnapshot(it) }.onFailure {
                     Toast.makeText(this, "Kanalbytte avvist: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }

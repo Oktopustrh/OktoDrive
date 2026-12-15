@@ -99,8 +99,8 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
             try {
                 log("TX_CAPTURE_STOP reason=$reason")
                 runCatching { record?.stop() }
-                runCatching { record?.release() }
-                if (recording === record) recording = null
+                // The capture thread owns AudioRecord release in its finally block.
+                // Do not release native recording while another thread may be reading it.
                 thread?.interrupt()
                 thread?.takeIf { it !== Thread.currentThread() }?.let { active ->
                     runCatching { active.join(500) }
