@@ -17,3 +17,55 @@ Current branch baseline explicitly lacks implemented audio/PTT. No TS engine or 
 - First launch guides operator through any required Android/vendor autostart and battery optimization settings; do not silently change protected OS settings. Boot receiver and permitted foreground service must restore radio operation after reboot, subject to Android version and device restrictions. Test boot after first launch and after unlock; automatic foreground Activity launch is not guaranteed on stock Android.
 - Keep display awake while radio UI is visible (FLAG_KEEP_SCREEN_ON); test dedicated-radio/kiosk or OEM settings where continuous display is required. Do not defeat explicit user power-off or lock. Allow brightness adjustment.
 - Verify on clean Inrico/Anysecu installation, reboot, power cycling and battery operation. Start with TS implementation; port to Mumble separately without destabilizing the existing release.
+
+## Opus/PTT pilot comparison
+
+The current pilot is the `ts-0.3.38` release at `0c7d5432c49d717cc387459f9d4c2d4912326662`.
+OktoDrive uses TS3J for TeamSpeak transport and Concentus for a 48 kHz mono, VOIP,
+20 ms software Opus path. The current `SoftwareOpusEncoder` sets bitrate and
+complexity=3; it logs the effective VBR/CVBR/DTX/FEC/packet-loss/bandwidth getters
+without changing their library defaults. A new encoder instance is created for
+each PTT, which resets all encoder state. Capture is a dedicated audio-priority
+thread feeding a bounded queue of eight encoded packets, dropping the oldest
+packet when full.
+
+Reference sources were checked without copying implementation code:
+
+- `acomminos/Jumble` at `34c374af8823c790676508310f6f8c783c7c97a1`:
+  `AudioHandler.java:55-58,201-235` uses 48 kHz, mono and 480-sample capture
+  frames; `OpusEncoder.java:46-62` creates a VOIP encoder, sets bitrate and VBR=0.
+- `quite/humla` at `f62478fd8ca2d3740ed9e89851ccedf17b567936`:
+  `AudioHandler.java:58-60,227-239` uses 48 kHz mono/10 ms input;
+  `audio/encoder/OpusEncoder.java:47-98` accumulates frames and explicitly uses
+  VBR=0; `HumlaUDP.java:53-75,225-253` has a separate consumer and an unbounded
+  outgoing queue. DTX, FEC, expected packet loss, CVBR and complexity are not
+  configured; decode FEC is zero. Mumla at
+  `b352860188f2e0a7c0f2cc6d331c95aa782282cb` defaults to 40 kbit/s and two
+  10 ms frames per packet (`Settings.java:75-80,132-145`).
+- `Womsxd/mumdroid` `ee01f28dcc903ae6903a71f0aaa6dfa4a51ffa04` is a
+  complementary BSD-style, independently written reference. It defaults to
+  48 kHz mono/20 ms, explicitly resets the encoder at talk-spurt start and
+  bounds its capture queue to eight entries (`OpusCodec.kt:18-38,130-196,
+  234-242`; `AudioInput.kt:106-124,171-194`).
+
+Jumble, Humla and Mumla are Mumble implementations and GPL-licensed; their code
+must not be copied into this proprietary project without a compatible license.
+Their Mumble framing and encryption are also not TeamSpeak protocol evidence.
+The canonical GitLab mirrors, F-Droid metadata and a TeamSpeak full-client SDK
+licensing/source page were not accessible in this environment. No authoritative
+public Rumble Android implementation was found.
+
+For this pilot, preserve user defaults and expose one change at a time. The
+24 kbit/s/MIC/Speex-off/0 dB comparison remains a field-test preset, not a
+replacement default. Effective TX/RX settings are journaled without credentials.
+Normal PTT is rejected or preempted by recent remote speech; BREAK is the
+documented override. TS3 clients may still begin speaking concurrently before a
+voice packet reaches this device, so the 0–network-latency race cannot be removed
+client-side; final permission remains server-controlled.
+
+Pilot verification must separately record cold/warm press-to-first-PCM,
+first-encoded and first-handoff timings, TX queue drops/age, capture timeout and
+recovery, release after touch cancel/focus loss, simultaneous PTT, reconnect, and
+comparison against the original TS client. Run on Android 7 and 11, retain RX
+regression measurements, and roll back by reinstalling the preceding 0.3.38
+build. No automatic production publication is part of this work.

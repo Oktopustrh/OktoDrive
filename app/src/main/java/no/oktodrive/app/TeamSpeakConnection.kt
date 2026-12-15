@@ -197,6 +197,15 @@ internal class TeamSpeakConnection(private val context: Context) {
             it.txEqDb = eqDb.coerceIn(-24, 0)
         }
     }
+    fun logEffectiveAudioSettings(rxGain: Float) {
+        val a = audio ?: return
+        note(
+            "AUDIO_SETTINGS txSource=${if (a.txUseMic) "MIC" else "VOICE_RECOGNITION"} " +
+                "txBitrate=${a.bitrate} txSpeexDb=${a.txSpeexDb} txAttenuationDb=${a.txAttenuationDb} " +
+                "txGainDb=${a.txGainDb} txEqDb=${a.txEqDb} rxGain=${(rxGain * 100).toInt()} " +
+                "rxAgc=${a.rxAgc}"
+        )
+    }
     fun setVolume(value: Float) { audio?.gain = value }
     fun setLocalSilence(value: Boolean) { audio?.setLocalSilence(value) }
     fun signalAfk(value: Boolean, done: (Result<Unit>) -> Unit) {

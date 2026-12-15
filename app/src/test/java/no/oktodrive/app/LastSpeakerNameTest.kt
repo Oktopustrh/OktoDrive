@@ -17,4 +17,10 @@ class LastSpeakerNameTest {
         label.update(430, "session:2", "Tone")
         assertEquals("Klient 430", label.update(430, "new-session:1", "Klient 430"))
     }
+    @Test fun clearRemovesReleasedSpeaker() {
+        val label = LastSpeakerName()
+        label.update(430, "session:1", "Odd")
+        label.clear()
+        assertEquals("Klient 430", label.update(430, "session:1", "Klient 430"))
+    }
 }

@@ -9,6 +9,7 @@ import com.github.manevolent.ts3j.audio.Microphone
 import com.github.manevolent.ts3j.enums.CodecType
 import com.github.manevolent.ts3j.protocol.socket.client.LocalTeamspeakClientSocket
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /** Foreground-only experimental voice path, 48 kHz mono PCM. */
@@ -66,8 +67,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     private val previousRxArrival = AtomicLong()
     @Volatile private var running = false
     @Volatile private var talking = false
+    @Volatile private var captureReady = false
     @Volatile private var generation = 0
     @Volatile private var recording: AudioRecord? = null
+    private val lifecycleWatchdog = Executors.newSingleThreadScheduledExecutor()
     private var playbackThread: Thread? = null
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
@@ -119,6 +122,10 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 if (previous == 0L || arrival - previous >= 2000L)
                     log("RX_AFTER_IDLE sender=${packet.clientId} idleMs=${if (previous == 0L) -1 else arrival - previous}")
                 speaker = packet.clientId to arrival
+                if (TxInhibit.preemptsLocalTransmission(talking, breakSending)) {
+                    log("PTT preempted by remote speaker=${packet.clientId}")
+                    release()
+                }
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")
                 if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
@@ -220,8 +227,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
     @Volatile private var breakSending = false
     @Volatile private var breakOverrideUntil = 0L
     private var lastBreak = -15000L
-    fun channelBusy(): Boolean = speaker?.let { android.os.SystemClock.elapsedRealtime() - it.second < 450L } == true
-    fun pttBlocked(): Boolean = channelBusy() && android.os.SystemClock.elapsedRealtime() >= breakOverrideUntil
+    fun channelBusy(): Boolean = TxInhibit.normalBlocked(
+        speaker?.second, android.os.SystemClock.elapsedRealtime(), 0L
+    )
+    fun pttBlocked(): Boolean = TxInhibit.normalBlocked(
+        speaker?.second, android.os.SystemClock.elapsedRealtime(), breakOverrideUntil
+    )
     @Synchronized fun sendBreak(done: (Boolean) -> Unit): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         if (!running || locallySilent || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED" || now - lastBreak < 15000L) return false
@@ -272,7 +283,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         if (locallySilent || !running || talking || captureThread?.isAlive == true || client?.state?.toString() != "CONNECTED") { log("PTT rejected: running=$running talking=$talking captureAlive=${captureThread?.isAlive} state=${client?.state}"); return false }
         if (!digitalSilence && pttBlocked()) { log("PTT blocked: channel busy"); return false }
         breakOverrideUntil = 0
-        txDrainUntil = 0; outgoing.clear(); talking = true; val token = ++generation
+        txDrainUntil = 0; outgoing.clear(); captureReady = false; talking = true; val token = ++generation
         silenceTest = digitalSilence
         txTrace?.finish()
         txPayloadRate.flush(); txEncodedRate.flush()
@@ -283,6 +294,12 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         val source = if (txUseMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
         val speexDb = txSpeexDb
         captureThread = Thread({ if (digitalSilence) captureSilence(token) else capture(token, source, speexDb, trace) }, "TS-capture").apply { start() }
+        lifecycleWatchdog.schedule({
+            if (running && talking && token == generation && !captureReady) {
+                log("PTT capture timeout after 1500ms; recovering")
+                release()
+            }
+        }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
         log("PTT pressed")
         return true
     }
@@ -300,7 +317,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
         }
         talking = false; generation++
-        runCatching { recording?.stop() }
+        captureThread?.interrupt()
         log("PTT released; TX total=${tx.get()}")
     }
     private fun disableMicEffect(name: String, create: () -> AudioEffect?): AudioEffect? {
@@ -322,6 +339,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
             val encoder = SoftwareOpusEncoder(bitrate)
             log(encoder.diagnostics())
             val silence = ByteArray(1920)
+            captureReady = true
             log("TX digital silence test started")
             while (running && talking && token == generation && clock() < deadline) {
                 val frameStarted = clock()
@@ -404,6 +422,7 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                 }
                 if (filled != pcm.size || !talking || token != generation) break
                 trace.pcm()
+                captureReady = true
                 val sampleLevel = levelFrames % 100 == 0
                 val rawLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
                 val processStart = System.nanoTime()
@@ -459,6 +478,24 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
         running = false; release(); txTrace?.finish(); txDrainUntil = 0; outgoing.clear(); incoming.clear()
         client?.setVoiceHandler(null); client?.setMicrophone(null)
         txPayloadRate.flush(); txEncodedRate.flush(); rxPayloadRates.values.forEach { it.flush() }; rxPayloadRates.clear()
-        playbackThread?.interrupt(); log("Audio closed RX=${rx.get()} TX=${tx.get()}")
+        lifecycleWatchdog.shutdownNow()
+        captureThread?.takeIf { it !== Thread.currentThread() }?.let { thread ->
+            thread.interrupt()
+            runCatching { thread.join(500) }
+            if (thread.isAlive) {
+                log("Audio close capture thread still stopping after 500ms; forcing recorder close")
+                runCatching { recording?.stop() }
+                runCatching { recording?.release() }
+                recording = null
+                runCatching { thread.join(500) }
+                if (thread.isAlive) log("Audio close capture thread did not stop after 1000ms")
+            }
+        }
+        playbackThread?.interrupt()
+        playbackThread?.takeIf { it !== Thread.currentThread() }?.let { thread ->
+            runCatching { thread.join(500) }
+            if (thread.isAlive) log("Audio close playback thread still stopping after 500ms")
+        }
+        log("Audio closed RX=${rx.get()} TX=${tx.get()}")
     }
 }

@@ -13,4 +13,10 @@ internal class LastSpeakerName {
         presence = identity
         return name
     }
+
+    fun clear() {
+        clientId = -1
+        presence = ""
+        name = ""
+    }
 }

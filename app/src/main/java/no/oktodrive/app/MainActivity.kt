@@ -389,6 +389,7 @@ class MainActivity : Activity() {
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
         ts?.setAutoMute(prefs.getBoolean("auto_waiting_mute", false))
+        ts?.logEffectiveAudioSettings(receiveGain())
     }
     internal fun showTxLevel(): AlertDialog {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -650,7 +651,10 @@ class MainActivity : Activity() {
         logoutButton.isEnabled = false
         setupPanel.visibility = View.VISIBLE
         activeChannelText.text = "Ingen kanal"
+        lastSpeakerName.clear()
+        lastVoiceName = ""
         speakerText.text = "Logget av"
+        speakerText.setTextColor(Color.WHITE)
         connectionStatus.text = "● Logget av"
         connectionStatus.setTextColor(Color.rgb(190,55,45))
         connectButton.text = "KOBLE TIL TEAMSPEAK"
@@ -672,6 +676,8 @@ class MainActivity : Activity() {
         connectionStatus.text = "● Forbindelse brutt – kobler til på nytt"
         connectionStatus.setTextColor(Color.rgb(180,120,15))
         refreshHandler.removeCallbacksAndMessages(null)
+        lastSpeakerName.clear()
+        lastVoiceName = ""
         ts = null
         client.close { runOnUiThread { archive(client); if (reconnecting) scheduleReconnect() } }
     }
@@ -891,10 +897,15 @@ class MainActivity : Activity() {
             val client = ts
             if (client != null && mumbleConnected && !client.connected()) { lostConnection(client); return }
             val voice = client?.voiceStatus()
-            if (voice != null) {
+            val voiceActive = voice != null &&
+                android.os.SystemClock.elapsedRealtime() - voice.second < 900
+            if (voice != null && voiceActive) {
                 val identity = client?.speakerIdentity(voice.first).orEmpty()
                 val resolved = client?.speakerName(voice.first).orEmpty()
                 lastVoiceName = lastSpeakerName.update(voice.first, identity, resolved)
+            } else {
+                lastSpeakerName.clear()
+                lastVoiceName = ""
             }
             if (::serverCountText.isInitialized) {
                 val visible = prefs.getBoolean("show_counts", true)
@@ -909,25 +920,21 @@ class MainActivity : Activity() {
                 afkPending -> "Bytter kanal …"
                 mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
-                voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900 -> lastVoiceName
-                voice != null -> lastVoiceName
+                voiceActive -> lastVoiceName
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
             }
             if (::speakerCaption.isInitialized) {
-                val showSpeaker = voice != null && !afkPending && !mutedSpeaker &&
+                val showSpeaker = voiceActive && !afkPending && !mutedSpeaker &&
                     client?.isTransmitting() != true
                 speakerCaption.visibility = if (showSpeaker && prefs.getString("device_profile", "") != "handheld") View.VISIBLE else View.GONE
-                speakerCaption.text = if (voice != null &&
-                    android.os.SystemClock.elapsedRealtime() - voice.second < 900
-                ) "SNAKKER NÅ" else "SISTE TALER"
+                speakerCaption.text = "SNAKKER NÅ"
             }
             if (::speakerText.isInitialized) {
                 if (speakerText.text.toString() != label) speakerText.text = label
-                if (prefs.getString("device_profile", "") == "handheld") {
-                    val speaking = !afkPending && !mutedSpeaker && (client?.isTransmitting() == true || voice != null && android.os.SystemClock.elapsedRealtime() - voice.second < 900)
-                    speakerText.setTextColor(if (speaking) Color.rgb(85, 235, 105) else Color.WHITE)
-                } else speakerText.setTextColor(navy)
+                val speaking = !afkPending && !mutedSpeaker &&
+                    (client?.isTransmitting() == true || voiceActive)
+                speakerText.setTextColor(if (speaking) Color.rgb(85, 235, 105) else Color.WHITE)
             }
             refreshTouchPresets()
             refreshHandler.postDelayed(this, 250)
@@ -1767,7 +1774,7 @@ class MainActivity : Activity() {
         channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
         speakerRow.addView(channelCountText, LinearLayout.LayoutParams(dp(76), dp(64)))
         val speakerBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        speakerCaption = text("SISTE TALER", 12f, muted).apply { gravity = Gravity.CENTER; visibility = View.GONE }
+        speakerCaption = text("SNAKKER NÅ", 12f, muted).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         speakerBlock.addView(speakerCaption)
         speakerBlock.addView(speakerText)
         speakerRow.addView(speakerBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
