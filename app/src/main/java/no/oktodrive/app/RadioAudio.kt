@@ -223,9 +223,8 @@ internal class RadioAudio(private val log: (String) -> Unit) : Microphone {
                     log("RX_AFTER_IDLE sender=${packet.clientId} idleMs=${if (previous == 0L) -1 else arrival - previous}")
                 if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
                 speaker = packet.clientId to arrival
-                if (TxInhibit.preemptsLocalTransmission(talking, breakSending)) {
-                    log("PTT preempted by remote speaker=${packet.clientId}")
-                    release()
+                if (TxInhibit.retainsLocalTransmission(talking)) {
+                    log("PTT floor retained localFirst=true remote speaker=${packet.clientId}")
                 }
                 val n = rx.incrementAndGet()
                 if (n == 1L || n % 50 == 0L) log("RX packet=$n codec=${packet.codecType} sender=${packet.clientId}")

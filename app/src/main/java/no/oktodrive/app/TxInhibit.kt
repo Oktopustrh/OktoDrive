@@ -8,6 +8,5 @@ internal object TxInhibit {
             now - lastRemotePacketAt < REMOTE_ACTIVITY_MS &&
             now >= overrideUntil
 
-    fun preemptsLocalTransmission(talking: Boolean, breakSending: Boolean): Boolean =
-        talking && !breakSending
+    fun retainsLocalTransmission(talking: Boolean): Boolean = talking
 }

@@ -13,9 +13,8 @@ class TxInhibitTest {
         assertFalse(TxInhibit.normalBlocked(null, 1_100L, 0L))
     }
 
-    @Test fun remoteSpeechPreemptsOrdinaryPttButNotBreak() {
-        assertTrue(TxInhibit.preemptsLocalTransmission(talking = true, breakSending = false))
-        assertFalse(TxInhibit.preemptsLocalTransmission(talking = true, breakSending = true))
-        assertFalse(TxInhibit.preemptsLocalTransmission(talking = false, breakSending = false))
+    @Test fun activeLocalTransmissionRetainsFloorUntilReleased() {
+        assertTrue(TxInhibit.retainsLocalTransmission(talking = true))
+        assertFalse(TxInhibit.retainsLocalTransmission(talking = false))
     }
 }

@@ -30,6 +30,12 @@ def gh(*args,check=True):
     return subprocess.run(["gh",*args],check=check,capture_output=True,text=True)
 with tempfile.TemporaryDirectory() as d:
     root=Path(d)
+    releases = json.loads(gh("release","list","--limit","100","--json","tagName,isDraft","--repo",repo).stdout)
+    current_version = tuple(int(x) for x in p[3].split("."))
+    for release in releases:
+        match = re.fullmatch(r"ts-(\d+)\.(\d+)\.(\d+)", release["tagName"])
+        if match and not release["isDraft"] and tuple(map(int, match.groups())) > current_version:
+            raise RuntimeError("A newer pilot release already exists: "+release["tagName"])
     prior=gh("release","view","ts-latest","--repo",repo,check=False)
     if prior.returncode==0:
         gh("release","download","ts-latest","--pattern","update-ts.json","--dir",d,"--repo",repo)

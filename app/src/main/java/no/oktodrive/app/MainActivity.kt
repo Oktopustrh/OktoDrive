@@ -116,6 +116,7 @@ class MainActivity : Activity() {
     private fun tryVoicePtt(): Boolean {
         val connection = ts ?: return false
         if (mutedSpeaker || afkPending) {
+            pttNeedsRelease = true
             playBlockedPttTone()
             connection.logUi("PTT blocked: AFK active")
             return false
@@ -124,6 +125,7 @@ class MainActivity : Activity() {
         val blocked = connection.pttBlocked()
         val accepted = connection.pressPtt()
         if (!accepted && (blocked || connection.pttBlocked())) {
+            pttNeedsRelease = true
             playBlockedPttTone()
         }
         return accepted
@@ -131,8 +133,10 @@ class MainActivity : Activity() {
     private fun playBlockedPttTone() {
         runCatching {
             val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
-            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250)
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 400)
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 80)
+            handler.postDelayed({ tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 80) }, 140)
+            handler.postDelayed({ tone.release() }, 260)
         }
     }
     private fun startRadioPtt() {
@@ -926,7 +930,6 @@ class MainActivity : Activity() {
                 mutedSpeaker -> "Mute / AFK"
                 client?.isTransmitting() == true -> "Du snakker"
                 voiceActive -> lastVoiceName
-                lastVoiceName.isNotBlank() -> lastVoiceName
                 mumbleConnected -> "Lytter …"
                 else -> "Ikke tilkoblet"
             }
@@ -1629,7 +1632,6 @@ class MainActivity : Activity() {
                 true
             }
         }
-        header.addView(breakButton, LinearLayout.LayoutParams(dp(62), dp(38)).apply { rightMargin = dp(4) })
         header.addView(menuButton, LinearLayout.LayoutParams(dp(54), dp(54)))
         val markerPurple = Color.rgb(108, 51, 155)
         val marker = Button(this).apply {
@@ -1765,6 +1767,8 @@ class MainActivity : Activity() {
         }
         channelRow.addView(mobileArrows, LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.WRAP_CONTENT))
         val channelAndSpeaker = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        channelAndSpeaker.addView(breakButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        channelAndSpeaker.addView(spacer(6))
         channelAndSpeaker.addView(channelRow)
         val speakerGap = spacer(10)
         channelAndSpeaker.addView(speakerGap)
@@ -1833,6 +1837,7 @@ class MainActivity : Activity() {
                         }
                         android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_UP -> {
                             if (!silenceTestHeld) ts?.releasePtt()
+                            pttNeedsRelease = false
                             text = "HOLD INNE FOR Å SNAKKE"
                             background = rounded(blue,12)
                             parent.requestDisallowInterceptTouchEvent(false)

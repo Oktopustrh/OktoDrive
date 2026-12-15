@@ -59,10 +59,13 @@ public Rumble Android implementation was found.
 For this pilot, preserve user defaults and expose one change at a time. The
 24 kbit/s/MIC/Speex-off/0 dB comparison remains a field-test preset, not a
 replacement default. Effective TX/RX settings are journaled without credentials.
-Normal PTT is rejected or preempted by recent remote speech; BREAK is the
-documented override. TS3 clients may still begin speaking concurrently before a
-voice packet reaches this device, so the 0–network-latency race cannot be removed
-client-side; final permission remains server-controlled.
+Normal PTT is rejected by recent remote speech, with a local double tone and a
+release/repress latch. Once local PTT has started, remote voice packets do not
+preempt it; the first accepted local transmission keeps the floor until release.
+BREAK remains the explicit override. TS3 clients may still begin speaking
+concurrently before a voice packet reaches this device, so the network-latency
+race cannot be removed client-side without server arbitration; final permission
+remains server-controlled.
 
 Telemetry is automatic during ordinary use and does not require drivers to run
 fixed-interval stopwatch tests. Journal entries include idle-before-PTT timing,

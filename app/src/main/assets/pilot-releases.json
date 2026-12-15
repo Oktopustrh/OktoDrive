@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1070,
+    "versionName": "0.3.40",
+    "notes": "• Første aktive sender beholder PTT til den slippes; konkurrerende PTT blokkeres med dobbeltpip.\n• BREAK beholder overstyring, men er flyttet over kanalnavnet og unna innstillinger.\n• Inaktiv talerlinje viser ikke lenger navnet til forrige taler.\n• Pilot: dokumentert begrensning ved samtidige trykk før mottak av nettverkspakke."
+  },
+  {
     "versionCode": 1069,
     "versionName": "0.3.39",
     "notes": "• Lokal sperrepip ved PTT mens AFK er aktiv.\n• Forbedret mikrofonoppstart og gjenoppretting ved PTT-feil.\n• Opptattsperre og grønn talerindikator med oppdatert tilstandslogikk.\n• Pilotbygg: fysisk radio- og lydtesting gjenstår."
