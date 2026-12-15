@@ -115,24 +115,32 @@ class MainActivity : Activity() {
     }
     private fun tryVoicePtt(): Boolean {
         val connection = ts ?: return false
-        if (tsBusy || mutedSpeaker || afkPending || !connection.connected()) return false
+        if (mutedSpeaker || afkPending) {
+            playBlockedPttTone()
+            connection.logUi("PTT blocked: AFK active")
+            return false
+        }
+        if (tsBusy || !connection.connected()) return false
         val blocked = connection.pttBlocked()
         val accepted = connection.pressPtt()
         if (!accepted && (blocked || connection.pttBlocked())) {
-            runCatching {
-                val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
-                tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250)
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 400)
-            }
+            playBlockedPttTone()
         }
         return accepted
     }
+    private fun playBlockedPttTone() {
+        runCatching {
+            val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
+            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 400)
+        }
+    }
     private fun startRadioPtt() {
         if (pttNeedsRelease || silenceTestHeld) return
-        if (ts?.connected() != true || tsBusy || mutedSpeaker || afkPending) return
+        if (ts?.connected() != true || tsBusy) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),902)
-        } else if (!mutedSpeaker && !afkPending && !tsBusy && tryVoicePtt()) {
+        } else if (!tsBusy && tryVoicePtt()) {
             pttButton.text = "SENDER – SLIPP FOR Å LYTTE"
             pttButton.background = rounded(Color.rgb(190,55,45),12)
         }
