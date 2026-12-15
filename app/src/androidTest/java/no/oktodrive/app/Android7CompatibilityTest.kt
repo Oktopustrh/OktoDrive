@@ -236,7 +236,7 @@ class Android7CompatibilityTest {
 
 
     @Test fun testPttDoesNotEndSpeechWhenCaptureQueueTemporarilyEmpties() {
-        val audio = RadioAudio {}
+        val audio = RadioAudio(log = {})
         fun set(name: String, value: Any) {
             RadioAudio::class.java.getDeclaredField(name).apply { isAccessible = true }.set(audio, value)
         }
