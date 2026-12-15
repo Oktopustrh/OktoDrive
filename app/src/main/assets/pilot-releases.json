@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1069,
+    "versionName": "0.3.39",
+    "notes": "• Lokal sperrepip ved PTT mens AFK er aktiv.\n• Forbedret mikrofonoppstart og gjenoppretting ved PTT-feil.\n• Opptattsperre og grønn talerindikator med oppdatert tilstandslogikk.\n• Pilotbygg: fysisk radio- og lydtesting gjenstår."
+  },
+  {
     "versionCode": 1068,
     "versionName": "0.3.38",
     "notes": "• Kompakt håndholdt layout med kanalnavn på hurtigknappene og grønt talernavn ved aktiv tale.\n• Skjerm-PTT kun på mobil.\n• Opptattsperre med lokalt lydvarsel og BREAK med fire varslingstoner ved langt trykk.\n• Pilotfunksjoner: praktisk test av opptattsperre, BREAK og skjermplass på fysiske radioer gjenstår."
