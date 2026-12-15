@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1071,
+    "versionName": "0.3.41",
+    "notes": "• Større og tydeligere P1–P4-visning på TM7.\n• Større P1–P4-trykkområder på B8000/F25, fortsatt på én rad.\n• BREAK-plassering, kanalvisning, TX-lyd og øvrig radiofunksjon er beholdt."
+  },
+  {
     "versionCode": 1070,
     "versionName": "0.3.40",
     "notes": "• Første aktive sender beholder PTT til den slippes; konkurrerende PTT blokkeres med dobbeltpip.\n• BREAK beholder overstyring, men er flyttet over kanalnavnet og unna innstillinger.\n• Inaktiv talerlinje viser ikke lenger navnet til forrige taler.\n• Pilot: dokumentert begrensning ved samtidige trykk før mottak av nettverkspakke."

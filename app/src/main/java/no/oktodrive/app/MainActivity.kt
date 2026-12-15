@@ -1281,6 +1281,9 @@ class MainActivity : Activity() {
     private lateinit var channelCountText: TextView
     private val favoriteHints = mutableListOf<TextView>()
     private val touchPresets = mutableListOf<Button>()
+    private fun tm7Layout() = (Build.MANUFACTURER + " " + Build.MODEL).lowercase().let {
+        it.contains("tm-7") || it.contains("tm7")
+    }
     private fun refreshTouchPresets() {
         touchPresets.forEachIndexed { index, button ->
             val slot = index + 1
@@ -1330,7 +1333,7 @@ class MainActivity : Activity() {
     private fun installModelDefaults() {
         val model = (Build.MANUFACTURER + " " + Build.MODEL).lowercase()
         val b8000 = model.contains("ysf")
-        val tm7 = model.contains("tm-7") || model.contains("tm7")
+        val tm7 = tm7Layout()
         if (!prefs.contains("device_profile") && prefs.contains("screen_mode"))
             prefs.edit().putString("device_profile", if (radioLayout()) "fixed" else "mobile").apply()
         val defaults = when {
@@ -1800,7 +1803,7 @@ class MainActivity : Activity() {
                 val action = if (slot == 4) "mute" else "f$slot"
                 val button = Button(this@MainActivity).apply {
                     text = "P$slot"
-                    textSize = 12f
+                    textSize = 16f
                     isAllCaps = false
                     isEnabled = false
                     maxLines = 2
@@ -1877,11 +1880,22 @@ class MainActivity : Activity() {
             .also { layoutDetails.add(it) })
         root.addView(channelCard)
         val labels = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
+        val tm7Labels = tm7Layout()
         for (slot in 1..4) {
-            val label = text("", 12f, muted).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-            favoriteHints.add(label); labels.addView(label, LinearLayout.LayoutParams(0, dp(24), 1f))
+            val label = text("", if (tm7Labels) 16f else 12f, if (tm7Labels) navy else muted).apply {
+                gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                if (tm7Labels) {
+                    setTypeface(typeface, Typeface.BOLD)
+                    background = rounded(paleBlue, 6, border)
+                    setPadding(dp(4), 0, dp(4), 0)
+                }
+            }
+            favoriteHints.add(label)
+            labels.addView(label, LinearLayout.LayoutParams(0, dp(if (tm7Labels) 36 else 24), 1f).apply {
+                if (tm7Labels) { leftMargin = dp(2); rightMargin = dp(2) }
+            })
         }
-        screenFrame.addView(labels, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), Gravity.BOTTOM).apply { leftMargin = dp(12); rightMargin = dp(12) })
+        screenFrame.addView(labels, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (tm7Labels) 40 else 28), Gravity.BOTTOM).apply { leftMargin = dp(12); rightMargin = dp(12) })
 
         updateScreenMode = {
             val profile = prefs.getString("device_profile", "")
@@ -1892,7 +1906,7 @@ class MainActivity : Activity() {
             layoutDetails.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
             pttButton.visibility = if (mobile) View.VISIBLE else View.GONE
             pttButton.minHeight = dp(if (mobile) 100 else 82)
-            touchPresets.forEach { it.layoutParams.height = dp(if (handheld) 36 else 56); it.maxLines = if (handheld) 1 else 2; it.minHeight = 0; it.minimumHeight = 0; it.minWidth = 0; it.minimumWidth = 0 }
+            touchPresets.forEach { it.layoutParams.height = dp(56); it.maxLines = if (handheld) 1 else 2; it.minHeight = 0; it.minimumHeight = 0; it.minWidth = 0; it.minimumWidth = 0 }
             mobileArrows.visibility = if (mobile) View.VISIBLE else View.GONE
             channelBalance.visibility = if (mobile) View.GONE else View.VISIBLE
             touchPresetRow.visibility = if (touchProfile) View.VISIBLE else View.GONE
@@ -1950,7 +1964,7 @@ class MainActivity : Activity() {
             speakerText.minHeight = dp(if (handheld) 26 else if (compact) 34 else 64)
             val inset = dp(if (compact) 9 else 16)
             val radioTopOffset = 0
-            root.setPadding(inset, inset + radioTopOffset, inset, if (touchProfile) inset else inset + dp(30) - radioTopOffset)
+            root.setPadding(inset, inset + radioTopOffset, inset, if (touchProfile) inset else inset + dp(if (tm7Layout()) 42 else 30) - radioTopOffset)
             header.setPadding(dp(12), dp(if (compact) 2 else 14), dp(8), dp(if (compact) 2 else 14))
             val channelInset = dp(if (narrowRadio) 4 else 14)
             channelCard.setPadding(channelInset, dp(if (fixedCompact) 2 else if (compact) 8 else 18), channelInset, dp(if (handheld || fixedCompact) 2 else 10))
