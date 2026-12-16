@@ -23,6 +23,8 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * Early OktoDrive radio UI.
@@ -42,6 +44,7 @@ class MainActivity : Activity() {
     private var mumbleConnected = false
     private var channels: List<MumbleClient.Channel> = emptyList()
     private var activeChannelId: Int? = null
+    private lateinit var diagnosticQueue: DiagnosticUploadQueue
 
     private val navy = Color.rgb(10, 49, 105)
     private val blue = Color.rgb(25, 118, 210)
@@ -387,6 +390,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        diagnosticQueue = DiagnosticUploadQueue(this, prefs)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
@@ -396,6 +400,8 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)
+        diagnosticQueue.enqueueAsync("startup_hardware", StartupDiagnostics.collect(this))
+        diagnosticQueue.kickUpload()
         checkForUpdates(manual = false)
 
         val header = LinearLayout(this).apply {
@@ -436,11 +442,54 @@ class MainActivity : Activity() {
             setOnClickListener { anchor ->
                 PopupMenu(this@MainActivity, anchor).apply {
                     menu.add("Se etter oppdatering")
+                    menu.add("Last opp diagnostikk nå")
+                    menu.add("Avbryt diagnostikkopplasting")
+                    menu.add("Diagnostikkstatus")
                     menu.add("Glem lagret serversertifikat")
                     menu.add("Om OktoDrive")
                     setOnMenuItemClickListener { item ->
                         when (item.title.toString()) {
                             "Se etter oppdatering" -> checkForUpdates(manual = true)
+                            "Last opp diagnostikk nå" -> {
+                                diagnosticQueue.kickUpload()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Diagnostikkopplasting startet i bakgrunnen.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            "Avbryt diagnostikkopplasting" -> {
+                                diagnosticQueue.cancelCurrentUpload()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Opplasting avbrutt.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            "Diagnostikkstatus" -> {
+                                val status = diagnosticQueue.status()
+                                val lastSuccess = if (status.lastSuccessMs > 0) {
+                                    DateFormat.getDateTimeInstance().format(Date(status.lastSuccessMs))
+                                } else {
+                                    "Ingen"
+                                }
+                                val bytesKb = status.pendingBytes / 1024
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Diagnostikkstatus")
+                                    .setMessage(
+                                        "Ventende pakker: ${status.pendingCount}\n" +
+                                            "Ventende data: ${bytesKb} kB\n" +
+                                            "Siste vellykkede opplasting: $lastSuccess\n" +
+                                            "Siste HTTP-kode: ${if (status.lastHttpCode == 0) "Ingen" else status.lastHttpCode}\n" +
+                                            "Siste feil: ${status.lastFailure.ifBlank { "Ingen" }}\n" +
+                                            "Trinnvarighet sist (ms):\n" +
+                                            " - køskriv: ${status.stageWriteMs}\n" +
+                                            " - komprimering: ${status.stageCompressMs}\n" +
+                                            " - nettverk: ${status.stageUploadMs}"
+                                    )
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
                             "Glem lagret serversertifikat" -> {
                                 val host = prefs.getString("host", "") ?: ""
                                 val port = prefs.getString("port", "64738") ?: "64738"
