@@ -26,7 +26,8 @@ internal class TeamSpeakConnection(private val context: Context) {
     @Synchronized fun diagnostics(): String = "OktoDrive TS ${BuildConfig.VERSION_NAME} / Android ${android.os.Build.VERSION.SDK_INT}\n" + trace.joinToString("\n")
     @Volatile private var socket: LocalTeamspeakClientSocket? = null
     @Volatile private var audio: RadioAudio? = null
-    fun pttBlocked(): Boolean = audio?.pttBlocked() == true
+    @Volatile private var blockedPttAlarm: (() -> Unit)? = null
+    fun setBlockedPttAlarm(listener: (() -> Unit)?) { blockedPttAlarm = listener }
     fun sendBreak(done: (Boolean) -> Unit): Boolean = connected() && audio?.sendBreak(done) == true
     fun pressPtt(): Boolean = audio?.press() == true
     fun pressSilenceTest(): Boolean = audio?.press(digitalSilence = true) == true
@@ -197,12 +198,13 @@ internal class TeamSpeakConnection(private val context: Context) {
             it.txEqDb = eqDb.coerceIn(-24, 0)
         }
     }
+    fun setTxDoubleLock(enabled: Boolean) { audio?.txDoubleLockEnabled = enabled }
     fun logEffectiveAudioSettings(rxGain: Float) {
         val a = audio ?: return
         note(
             "AUDIO_SETTINGS txSource=${if (a.txUseMic) "MIC" else "VOICE_RECOGNITION"} " +
                 "txBitrate=${a.bitrate} txSpeexDb=${a.txSpeexDb} txAttenuationDb=${a.txAttenuationDb} " +
-                "txGainDb=${a.txGainDb} txEqDb=${a.txEqDb} rxGain=${(rxGain * 100).toInt()} " +
+            "txGainDb=${a.txGainDb} txEqDb=${a.txEqDb} txDoubleLock=${a.txDoubleLockEnabled} rxGain=${(rxGain * 100).toInt()} " +
                 "rxAgc=${a.rxAgc}"
         )
     }
@@ -506,7 +508,11 @@ internal class TeamSpeakConnection(private val context: Context) {
                         note("TS3J_TRANSPORT $sample")
                     }, 10, 10, TimeUnit.SECONDS)
                     command("channelsubscribeall") { client.subscribeAll() }
-                    runCatching { RadioAudio(::note) { context.resources.openRawResource(R.raw.oktodrive_break).use { it.readBytes() } }.also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() } }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
+                    runCatching {
+                        RadioAudio(::note, { context.resources.openRawResource(R.raw.oktodrive_break).use { it.readBytes() } }) {
+                            blockedPttAlarm?.invoke()
+                        }.also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() }
+                    }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
                     RemoteDiagnostics.connected(context)
                     eventSnapshot()
                 } catch (e: Exception) {

@@ -14,7 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Foreground-only experimental voice path, 48 kHz mono PCM. */
-internal class RadioAudio(private val log: (String) -> Unit, private val breakWave: () -> ByteArray = { error("BREAK resource unavailable") }) : Microphone {
+internal class RadioAudio(
+    private val log: (String) -> Unit,
+    private val breakWave: () -> ByteArray = { error("BREAK resource unavailable") },
+    private val blockedPttAlarm: () -> Unit = {}
+) : Microphone {
     private data class Frame(val sender: Int, val data: ByteArray, val codec: CodecType, val sequence: Int, val receivedAt: Long)
     private val incoming = ArrayBlockingQueue<Frame>(256)
     private val outgoing = ArrayBlockingQueue<ByteArray>(8)
@@ -53,6 +57,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
     @Volatile var txAttenuationDb = 0
     @Volatile var txGainDb = 0
     @Volatile var txEqDb = 0
+    @Volatile var txDoubleLockEnabled = true
     @Volatile var bitrate = 24000
         set(value) {
             val normalized = TxEncoderPolicy.normalizedBitrate(value)
@@ -67,7 +72,15 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
     private var rxLevelGain = 1f
     private var rxLevelFrames = 0
     fun voiceStatus(): Pair<Int, Long>? = speaker
-    fun clearSpeaker() { breakOverrideUntil = 0; if (breakSending) release(); playbackEpoch++; speaker = null; collisionSpeech = null; incoming.clear(); clearAutoMute() }
+    fun clearSpeaker() {
+        if (breakSending) release()
+        txInhibit.clear()
+        playbackEpoch++
+        speaker = null
+        collisionSpeech = null
+        incoming.clear()
+        clearAutoMute()
+    }
     fun isTransmitting() = talking
     private val tx = AtomicLong()
     @Volatile private var txTrace: TxBurstTrace? = null
@@ -77,6 +90,10 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
     @Volatile private var talking = false
     @Volatile private var captureReady = false
     @Volatile private var generation = 0
+    @Volatile private var activePttToken = 0
+    @Volatile private var pttStartedAt = 0L
+    @Volatile private var lastProvidedAt = 0L
+    @Volatile private var pttFaultAlarmedToken = -1
     @Volatile private var recording: AudioRecord? = null
     private val lifecycleWatchdog = Executors.newSingleThreadScheduledExecutor()
     private val captureRecovery = Executors.newSingleThreadExecutor()
@@ -90,6 +107,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
     private var playbackThread: Thread? = null
     private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
+    private val txInhibit = TxInhibit.Gate()
     private fun requestCaptureStop(reason: String) {
         val record = recording
         val thread = captureThread
@@ -197,15 +215,37 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
     }
     @Synchronized override fun provide(): ByteArray {
         if (!running || !canDrainTx()) return ByteArray(0)
+        val now = android.os.SystemClock.elapsedRealtime()
         val data = outgoing.poll() ?: run {
             if (talking) txTrace?.emptyPoll()
+            checkPttSendHealth(now, activePttToken)
             return ByteArray(0)
         }
+        lastProvidedAt = now
         txTrace?.provided()
         txPayloadRate.add(data.size)
         val n = tx.incrementAndGet()
         if (n == 1L || n % 50 == 0L) log("TX Opus frames handed to TS3J=$n")
         return data
+    }
+    @Synchronized
+    private fun notifyPttFaultOnce(token: Int, reason: String) {
+        if (pttFaultAlarmedToken == token) return
+        pttFaultAlarmedToken = token
+        log(reason)
+        blockedPttAlarm()
+    }
+
+    @Synchronized
+    private fun checkPttSendHealth(now: Long, token: Int) {
+        if (!talking || token != activePttToken) return
+        if (now - pttStartedAt >= 150L && lastProvidedAt < pttStartedAt) {
+            notifyPttFaultOnce(token, "PTT technical fault: no voice-send within 150ms")
+            return
+        }
+        if (lastProvidedAt > 0L && now - lastProvidedAt >= 150L) {
+            notifyPttFaultOnce(token, "PTT technical fault: voice-send dropout during held PTT")
+        }
     }
     fun attach(socket: LocalTeamspeakClientSocket) {
         client = socket
@@ -221,6 +261,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
                 val previous = previousRxArrival.getAndSet(arrival)
                 if (previous == 0L || arrival - previous >= 2000L)
                     log("RX_AFTER_IDLE sender=${packet.clientId} idleMs=${if (previous == 0L) -1 else arrival - previous}")
+                txInhibit.noteRemoteVoice(arrival)
                 if (!acceptSpeech(packet.clientId)) return@setVoiceHandler
                 speaker = packet.clientId to arrival
                 if (TxInhibit.retainsLocalTransmission(talking)) {
@@ -324,14 +365,10 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
         finally { runCatching { track?.stop() }; runCatching { track?.release() } }
     }
     @Volatile private var breakSending = false
-    @Volatile private var breakOverrideUntil = 0L
     private var lastBreak = -15000L
-    fun channelBusy(): Boolean = TxInhibit.normalBlocked(
-        speaker?.second, android.os.SystemClock.elapsedRealtime(), 0L
-    )
-    fun pttBlocked(): Boolean = TxInhibit.normalBlocked(
-        speaker?.second, android.os.SystemClock.elapsedRealtime(), breakOverrideUntil
-    )
+    fun channelBusy(): Boolean = speaker?.second?.let {
+        android.os.SystemClock.elapsedRealtime() - it < 450L
+    } == true
     @Synchronized fun sendBreak(done: (Boolean) -> Unit): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         val connected = client?.state?.toString() == "CONNECTED"
@@ -352,7 +389,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
             return false
         }
         lastBreak = now
-        breakOverrideUntil = 0
+        txInhibit.startBreak()
         outgoing.clear(); txDrainUntil = 0; talking = true; breakSending = true
         val token = ++generation
         captureThread = Thread({
@@ -403,8 +440,8 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
                 synchronized(this) {
                     if (token == generation) {
                         talking = false; generation++; outgoing.clear(); txDrainUntil = 0
-                        if (success) breakOverrideUntil = android.os.SystemClock.elapsedRealtime() + 5000L
                     } else success = false
+                    txInhibit.finishBreak(android.os.SystemClock.elapsedRealtime(), success)
                     breakSending = false
                 }
                 log("BREAK handed off=$success")
@@ -434,13 +471,20 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
             )
             return false
         }
-        if (!digitalSilence && pttBlocked()) { log("PTT blocked: channel busy"); return false }
-        breakOverrideUntil = 0
+        if (!digitalSilence && txInhibit.requestNormalPtt(android.os.SystemClock.elapsedRealtime(), txDoubleLockEnabled) ==
+            TxInhibit.Decision.BLOCKED_REMOTE_BUSY) {
+            log("PTT blocked: channel busy")
+            return false
+        }
         txDrainUntil = 0; outgoing.clear(); captureReady = false; talking = true; val token = ++generation
+        activePttToken = token
+        pttStartedAt = android.os.SystemClock.elapsedRealtime()
+        lastProvidedAt = 0L
+        pttFaultAlarmedToken = -1
         silenceTest = digitalSilence
         txTrace?.finish()
         txPayloadRate.flush(); txEncodedRate.flush()
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = pttStartedAt
         val idleBeforeMs = if (previousPttRelease == 0L) -1 else now - previousPttRelease
         log("PTT_START reason=${if (digitalSilence) "digital-silence" else "voice"} idleBeforeMs=$idleBeforeMs")
         val trace = TxBurstTrace(android.os.SystemClock::elapsedRealtime, log,
@@ -455,6 +499,13 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
                 release()
             }
         }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        lifecycleWatchdog.schedule({
+            synchronized(this) {
+                if (running && talking && token == generation) {
+                    checkPttSendHealth(android.os.SystemClock.elapsedRealtime(), token)
+                }
+            }
+        }, 150, java.util.concurrent.TimeUnit.MILLISECONDS)
         log("PTT pressed")
         return true
     }
@@ -463,7 +514,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
             previousPttRelease = android.os.SystemClock.elapsedRealtime()
             txTrace?.released()
         }
-        if (breakSending) { breakOverrideUntil = 0; txDrainUntil = 0; outgoing.clear() }
+        if (breakSending) { txDrainUntil = 0; outgoing.clear() }
         else if (silenceTest) {
             silenceTest = false
             txDrainUntil = 0
@@ -471,6 +522,7 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
         } else if (talking) {
             txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
         }
+        txInhibit.releaseLocal(android.os.SystemClock.elapsedRealtime())
         talking = false; generation++
         requestCaptureStop("release")
         log("PTT released; TX total=${tx.get()}")
@@ -625,7 +677,14 @@ internal class RadioAudio(private val log: (String) -> Unit, private val breakWa
             runCatching { echoCanceler?.release() }
             runCatching { record?.release() }
             recording = null
-            synchronized(this) { if (token == generation) { trace.released(); talking = false; txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L } }
+            synchronized(this) {
+                if (token == generation) {
+                    trace.released()
+                    talking = false
+                    txInhibit.releaseLocal(android.os.SystemClock.elapsedRealtime())
+                    txDrainUntil = android.os.SystemClock.elapsedRealtime() + 200L
+                }
+            }
             txEncodedRate.flush()
             log("Microphone stopped")
         }

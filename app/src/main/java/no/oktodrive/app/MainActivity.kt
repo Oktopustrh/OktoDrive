@@ -122,7 +122,7 @@ class MainActivity : Activity() {
             return false
         }
         if (tsBusy || !connection.connected()) return false
-        val accepted = if (connection.pttBlocked()) false else connection.pressPtt()
+        val accepted = connection.pressPtt()
         if (!accepted) {
             pttNeedsRelease = true
             playBlockedPttTone()
@@ -393,9 +393,11 @@ class MainActivity : Activity() {
     private fun txGainDb() = prefs.getInt("tx_gain_db", 0).coerceIn(-12, 12)
     private fun txEqDb() = prefs.getInt("tx_eq_db", 0).coerceIn(-24, 0)
     private fun txUseMic() = prefs.getBoolean("tx_use_mic", true)
+    private fun txDoubleLockEnabled() = prefs.getBoolean("tx_double_lock", true)
     private fun txSpeexDb() = prefs.getInt("tx_speex_db", -10).takeIf { it in listOf(0, -10, -20, -30) } ?: 0
     private fun applyAudioSettings() {
         ts?.setAudioOptions(txAttenuationDb(), prefs.getInt("tx_bitrate", 48000), txUseMic(), txSpeexDb(), txGainDb(), txEqDb())
+        ts?.setTxDoubleLock(txDoubleLockEnabled())
         ts?.setLocalSilence(mutedSpeaker)
         ts?.setVolume(if (mutedSpeaker) 0f else receiveGain())
         ts?.setReceiveAgc(prefs.getBoolean("rx_agc", true))
@@ -810,6 +812,11 @@ class MainActivity : Activity() {
         val profile = TeamSpeakTestProfile(host, port, name)
         RadioService.session = RadioService.Session(client, profile, password)
         ts = client
+        client.setBlockedPttAlarm {
+            runOnUiThread {
+                if (!isDestroyed && ts === client) playBlockedPttTone()
+            }
+        }
         client.connect(profile, password) { result ->
             runOnUiThread {
                 val session = RadioService.session?.takeIf { it.client === client }
@@ -1490,7 +1497,12 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Skjermlysstyrke").setView(bar).setPositiveButton("Lagre") { _, _ -> prefs.edit().putInt("brightness",bar.progress.coerceAtLeast(5)).apply(); applyScreenSettings() }.setNeutralButton("Automatisk") { _, _ -> prefs.edit().remove("brightness").apply(); applyScreenSettings() }.show()
             }
         }
-        category("Lydinnstillinger") { body -> item(body,"Volum og sendebitrate") { showReceiveVolume() }; item(body,"Mikrofoninnstillinger") { showTxLevel() }; item(body,"Lydruting") { showBluetooth() } }
+        category("Lydinnstillinger") { body ->
+            item(body,"Volum og sendebitrate") { showReceiveVolume() }
+            item(body,"Mikrofoninnstillinger") { showTxLevel() }
+            check(body, "Sperre mot dobling", "tx_double_lock", true, ::applyAudioSettings)
+            item(body,"Lydruting") { showBluetooth() }
+        }
         category("Logg og diagnostikk") { body ->
             val status = text(RemoteDiagnostics.status(this), 14f, muted); body.addView(status)
             item(body,"Oppdater loggstatus") { status.text = RemoteDiagnostics.status(this) }
