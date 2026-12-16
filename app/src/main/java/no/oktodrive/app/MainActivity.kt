@@ -812,11 +812,6 @@ class MainActivity : Activity() {
         val profile = TeamSpeakTestProfile(host, port, name)
         RadioService.session = RadioService.Session(client, profile, password)
         ts = client
-        client.setBlockedPttAlarm {
-            runOnUiThread {
-                if (!isDestroyed && ts === client) playBlockedPttTone()
-            }
-        }
         client.connect(profile, password) { result ->
             runOnUiThread {
                 val session = RadioService.session?.takeIf { it.client === client }

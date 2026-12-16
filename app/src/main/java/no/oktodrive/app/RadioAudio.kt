@@ -16,8 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** Foreground-only experimental voice path, 48 kHz mono PCM. */
 internal class RadioAudio(
     private val log: (String) -> Unit,
-    private val breakWave: () -> ByteArray = { error("BREAK resource unavailable") },
-    private val blockedPttAlarm: () -> Unit = {}
+    private val breakWave: () -> ByteArray = { error("BREAK resource unavailable") }
 ) : Microphone {
     private data class Frame(val sender: Int, val data: ByteArray, val codec: CodecType, val sequence: Int, val receivedAt: Long)
     private val incoming = ArrayBlockingQueue<Frame>(256)
@@ -93,7 +92,7 @@ internal class RadioAudio(
     @Volatile private var activePttToken = 0
     @Volatile private var pttStartedAt = 0L
     @Volatile private var lastProvidedAt = 0L
-    @Volatile private var pttFaultAlarmedToken = -1
+    @Volatile private var pttFaultLoggedToken = -1
     @Volatile private var recording: AudioRecord? = null
     private val lifecycleWatchdog = Executors.newSingleThreadScheduledExecutor()
     private val captureRecovery = Executors.newSingleThreadExecutor()
@@ -221,6 +220,9 @@ internal class RadioAudio(
             checkPttSendHealth(now, activePttToken)
             return ByteArray(0)
         }
+        if (talking && !breakSending && activePttToken == generation && lastProvidedAt == 0L) {
+            log("PTT_FIRST_HANDOFF elapsedMs=${now - pttStartedAt}")
+        }
         lastProvidedAt = now
         txTrace?.provided()
         txPayloadRate.add(data.size)
@@ -229,23 +231,17 @@ internal class RadioAudio(
         return data
     }
     @Synchronized
-    private fun notifyPttFaultOnce(token: Int, reason: String) {
-        if (pttFaultAlarmedToken == token) return
-        pttFaultAlarmedToken = token
+    private fun logPttFaultOnce(token: Int, reason: String) {
+        if (pttFaultLoggedToken == token) return
+        pttFaultLoggedToken = token
         log(reason)
-        blockedPttAlarm()
     }
 
     @Synchronized
     private fun checkPttSendHealth(now: Long, token: Int) {
-        if (!talking || token != activePttToken) return
-        if (now - pttStartedAt >= 150L && lastProvidedAt < pttStartedAt) {
-            notifyPttFaultOnce(token, "PTT technical fault: no voice-send within 150ms")
-            return
-        }
-        if (lastProvidedAt > 0L && now - lastProvidedAt >= 150L) {
-            notifyPttFaultOnce(token, "PTT technical fault: voice-send dropout during held PTT")
-        }
+        if (!talking || breakSending || token != activePttToken || token != generation) return
+        val reason = PttSendHealth.faultAt(now, pttStartedAt, lastProvidedAt) ?: return
+        logPttFaultOnce(token, reason)
     }
     fun attach(socket: LocalTeamspeakClientSocket) {
         client = socket
@@ -480,7 +476,7 @@ internal class RadioAudio(
         activePttToken = token
         pttStartedAt = android.os.SystemClock.elapsedRealtime()
         lastProvidedAt = 0L
-        pttFaultAlarmedToken = -1
+        pttFaultLoggedToken = -1
         silenceTest = digitalSilence
         txTrace?.finish()
         txPayloadRate.flush(); txEncodedRate.flush()
@@ -505,7 +501,7 @@ internal class RadioAudio(
                     checkPttSendHealth(android.os.SystemClock.elapsedRealtime(), token)
                 }
             }
-        }, 150, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }, PttSendHealth.FIRST_HANDOFF_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         log("PTT pressed")
         return true
     }

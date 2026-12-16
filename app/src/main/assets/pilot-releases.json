@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1075,
+    "versionName": "0.3.45",
+    "notes": "• Tekniske sendefeil logges uten pip mens du holder PTT inne.\n• Fristen for første lydpakke er 300 ms. Sendingen starter så snart lyden er klar.\n• Lokalt sperrepip ved avvist PTT og BREAK-varslet er uendret."
+  },
+  {
     "versionCode": 1074,
     "versionName": "0.3.44",
     "notes": "• Oppdatert sperre mot dobling: Den som får taleretten først, beholder den til PTT slippes.\n• Vanlig PTT som avvises, gir lokalt dobbeltpip. BREAK kan fortsatt sende varsellyden.\n• Ny innstilling for sperre mot dobling, på som standard.\n• Ett teknisk varsel per PTT-trykk hvis sendingen ikke starter eller faller ut. Må testes på fysisk radio."
