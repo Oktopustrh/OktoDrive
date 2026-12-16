@@ -1,0 +1,97 @@
+[
+  {
+    "versionCode": 1074,
+    "versionName": "0.3.44",
+    "notes": "• Oppdatert sperre mot dobling: Den som får taleretten først, beholder den til PTT slippes.\n• Vanlig PTT som avvises, gir lokalt dobbeltpip. BREAK kan fortsatt sende varsellyden.\n• Ny innstilling for sperre mot dobling, på som standard.\n• Ett teknisk varsel per PTT-trykk hvis sendingen ikke starter eller faller ut. Må testes på fysisk radio."
+  },
+  {
+    "versionCode": 1073,
+    "versionName": "0.3.43",
+    "notes": "• Ny BREAK-varsellyd 1C.\n• Lokalt dobbeltpip ved avvist PTT, også mens mikrofonen frigjøres.\n• Siste talers navn beholdes i hvitt.\n• Forsøk på krasjretting: én eier av AudioRecord-frigjøring ved normal PTT-stopp. Må testes på fysisk radio."
+  },
+  {
+    "versionCode": 1072,
+    "versionName": "0.3.42",
+    "notes": "• Ny BREAK-lyd fra godkjent WAV-opptak.\n• Større Merk feil-knapp under pilotperioden.\n• V V med tydelig mellomrom. Øvrig radiofunksjon uendret."
+  },
+  {
+    "versionCode": 1071,
+    "versionName": "0.3.41",
+    "notes": "• Større og tydeligere P1–P4-visning på TM7.\n• Større P1–P4-trykkområder på B8000/F25, fortsatt på én rad.\n• BREAK-plassering, kanalvisning, TX-lyd og øvrig radiofunksjon er beholdt."
+  },
+  {
+    "versionCode": 1070,
+    "versionName": "0.3.40",
+    "notes": "• Første aktive sender beholder PTT til den slippes; konkurrerende PTT blokkeres med dobbeltpip.\n• BREAK beholder overstyring, men er flyttet over kanalnavnet og unna innstillinger.\n• Inaktiv talerlinje viser ikke lenger navnet til forrige taler.\n• Pilot: dokumentert begrensning ved samtidige trykk før mottak av nettverkspakke."
+  },
+  {
+    "versionCode": 1069,
+    "versionName": "0.3.39",
+    "notes": "• Lokal sperrepip ved PTT mens AFK er aktiv.\n• Forbedret mikrofonoppstart og gjenoppretting ved PTT-feil.\n• Opptattsperre og grønn talerindikator med oppdatert tilstandslogikk.\n• Pilotbygg: fysisk radio- og lydtesting gjenstår."
+  },
+  {
+    "versionCode": 1068,
+    "versionName": "0.3.38",
+    "notes": "• Kompakt håndholdt layout med kanalnavn på hurtigknappene og grønt talernavn ved aktiv tale.\n• Skjerm-PTT kun på mobil.\n• Opptattsperre med lokalt lydvarsel og BREAK med fire varslingstoner ved langt trykk.\n• Pilotfunksjoner: praktisk test av opptattsperre, BREAK og skjermplass på fysiske radioer gjenstår."
+  },
+  {
+    "versionCode": 1067,
+    "versionName": "0.3.37",
+    "notes": "• Normal systemstatistikk logges hvert femte minutt, med registrering av viktige tilstandsendringer.\n• Loggopplastinger begrenses og får lengre ventetid ved feil.\n• Loggformatering flyttes til bakgrunnstråden.\n• Merk feil koordinerer maksimalt fire andre radioer i samme kanal.\n• Utviklingsbygg: full Flight Recorder er ikke ferdig."
+  },
+  {
+    "versionCode": 1056,
+    "versionName": "0.3.26",
+    "notes": "• TX-forsterkning fra −12 til +12 dB.\n• To valg for varmere sendelyd med mindre diskant.\n• Standard: 0 dB og EQ av."
+  },
+  {
+    "versionCode": 1057,
+    "versionName": "0.3.27",
+    "notes": "• Krasjrapporter fra hele appen lagres og hentes inn i loggen ved neste oppstart.\n• Bedre rapportering av krasj i innebygd kode på eldre radioer.\n• Brå stopp uten kjent årsak registreres også."
+  },
+  {
+    "versionCode": 1058,
+    "versionName": "0.3.28",
+    "notes": "• Automatisk servertilkobling er et eget, varig valg og er på som standard.\n• Automatisk oppstartstilkobling prøver igjen ved midlertidige nettfeil når automatisk reconnect er på.\n• Oppdateringsvarselet viser nå hva som er nytt.\n• Appen legger ikke lenger «(Test)» til navnet.\n• Lydbehandlingen er uendret fra 0.3.27."
+  },
+  {
+    "versionCode": 1059,
+    "versionName": "0.3.29",
+    "notes": "• Rettet falsk taleslutt hvis sendekøen blir kortvarig tom mens PTT holdes inne.\n• Nytt, valgbart hvilevern holder CPU og støttet Wi-Fi klare mens radioen er tilkoblet. Kan øke strømforbruket.\n• Mer presis logging av første lydramme, sendekø og forsinkelser etter stillhet.\n• Dette er en pilotretting som må prøves på fysisk radio; problemet etter stillhet er ikke bekreftet løst."
+  },
+  {
+    "versionCode": 1060,
+    "versionName": "0.3.30",
+    "notes": "• Mer skånsom håndtering av full mottakskø: behold allerede køet tale.\n• Full sendekø slipper eldste ramme for å begrense forsinkelse.\n• Logg inkluderer produsent, modell, Android- og appversjon.\n• Lydinnstillinger uendret. Krever praktisk test."
+  },
+  {
+    "versionCode": 1061,
+    "versionName": "0.3.31",
+    "notes": "• Utvidet teknisk logging av faktisk kodet lydmengde ved sending og mottak per taler.\n• Registrerer pakkestørrelser, mottakskøtap, duplikater og mikrofonens samplingsfrekvens.\n• Ingen endringer i lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Første diagnostikktrinn; ytterligere målinger gjenstår."
+  },
+  {
+    "versionCode": 1062,
+    "versionName": "0.3.32",
+    "notes": "• Utvidet teknisk diagnostikk for nettverk, signal der tilgjengelig, CPU, minne, batteri og temperatur.\n• Måler appens nettverkstrafikk, lydnivå gjennom behandling, køer, tidsbruk og kodekinnstillinger.\n• Ingen endring av lydinnstillinger eller lydbehandling. Ingen lydopptak eller posisjon.\n• Enkelte målinger er enhetsavhengige; videre verifisering kreves."
+  },
+  {
+    "versionCode": 1063,
+    "versionName": "0.3.33",
+    "notes": "• Merk feil med lokal tidsmarkering og grønn bekreftelse i fire sekunder.\n• TX-lyd og Merk feil kan vises eller skjules separat.\n• Kompakt fastmontert layout; håndholdt og mobil beholder høyde.\n• Lydmotoren er uendret."
+  },
+  {
+    "versionCode": 1064,
+    "versionName": "0.3.34",
+    "notes": "• Merk feil lagrer en begrenset lokal tidsvindu på 60 sekunder før og etter hendelsen, også når opplasting er slått av.\n• Opptil fem samtykkende og godkjente radioer i samme kanal kan bekrefte samme hendelses-ID uten å blokkere tale eller PTT.\n• Ny numerisk TS3J UDP-diagnostikk: byte, sekvensavvik, jitter, kø og feil — uten lydinnhold eller nettverksadresser.\n• Eksisterende lydbehandling og protokollatferd for tale er uendret; praktisk felttesting gjenstår."
+  },
+  {
+    "versionCode": 1065,
+    "versionName": "0.3.35",
+    "notes": "• Mottakskøen kan gjenoppta avspilling etter manglende lydpakker, samtidig som starten på allerede køet tale bevares.\n• Mikrofonen startes før Opus-koderen initialiseres, med ekstra oppstartslogging.\n• Avspillingen startes på nytt ved fastlåst lydutgang.\n• Lydinnstillinger og diagnostikk beholdes. Tap av tale etter stillhet må fortsatt verifiseres på fysisk radio."
+  },
+  {
+    "versionCode": 1066,
+    "versionName": "0.3.36",
+    "notes": "• Doblingsvarsel med to korte pip og trinnløs TX-diskant fra −24 til 0 dB.\n• Flyttet oppdateringsknapp og korrigert jitterberegning etter talepauser.\n• Forsøk på retting av AFK-status ved manuell flytting ut av AFK-rommet; PTT sperres til serveren bekrefter unmute.\n• Pilotversjon: test AFK–PTT, mottaksbuffer og første stavelser på fysisk radio. Krasjårsaken er ikke endelig bekreftet."
+  }
+]
