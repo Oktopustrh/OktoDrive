@@ -751,16 +751,35 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 901 && resultCode == RESULT_OK) {
-            runCatching { contentResolver.openOutputStream(checkNotNull(data?.data))!!.use { it.write(exportLog.toByteArray(Charsets.UTF_8)) } }
-                .onSuccess { Toast.makeText(this, "Logg lagret", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(this, "Kunne ikke lagre logg", Toast.LENGTH_LONG).show() }
+            val destination = data?.data ?: return
+            val content = exportLog
+            DiagnosticJournal.uiIo.execute {
+                val saved = runCatching {
+                    checkNotNull(contentResolver.openOutputStream(destination)).use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                }.isSuccess
+                runOnUiThread {
+                    if (!isDestroyed) Toast.makeText(this,
+                        if (saved) "Logg lagret" else "Kunne ikke lagre logg", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
+    private var diagnosticsLoading = false
     private fun showDiagnostics(filter: String = "") {
-        val all = DiagnosticJournal.read(this).ifBlank { previousLogs + "\n" + (ts?.diagnostics() ?: lastDiagnostics) }
-        val log = if (filter.isBlank()) all else all.lineSequence().filter { it.contains(filter, true) }.joinToString("\n")
-        AlertDialog.Builder(this).setTitle("Samlet logg" + if (filter.isBlank()) "" else " · $filter").setMessage(log)
+        if (diagnosticsLoading) return
+        diagnosticsLoading = true
+        DiagnosticJournal.readPreview(this, filter) { preview ->
+            runOnUiThread {
+                diagnosticsLoading = false
+                if (!isFinishing && !isDestroyed) showLogPreview(filter, preview)
+            }
+        }
+    }
+
+    private fun showLogPreview(filter: String, log: String) {
+        AlertDialog.Builder(this).setTitle("Siste loggutdrag" + if (filter.isBlank()) "" else " · $filter")
+            .setMessage(log.ifBlank { "Ingen treff i siste loggutdrag." })
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
                 exportLog = log
@@ -1530,6 +1549,7 @@ class MainActivity : Activity() {
         RemoteDiagnostics.start(this)
         volumeLogHandler.post(volumeLogPoll)
         DiagnosticJournal.installCrashHandler(this)
+        DiagnosticJournal.reportHardware(this)
         CrashReports.active(this)
         DiagnosticJournal.write(this, "APP start Android=${android.os.Build.VERSION.SDK_INT} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} build=${BuildConfig.VERSION_CODE}")
         DiagnosticJournal.requestUpload(this)

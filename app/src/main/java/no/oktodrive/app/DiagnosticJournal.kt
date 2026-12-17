@@ -234,5 +234,54 @@ internal object DiagnosticJournal {
     private var crashInstalled = false
     private fun readDisk(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
         .joinToString("\n") { name -> runCatching { File(context.noBackupFilesDir, name).readText() }.getOrDefault("") }
-    fun read(context: Context): String = readDisk(context)
+    // Keep disk I/O, decoding and filtering off the activity thread. Never use
+    // the journal writer here: a slow UI read must not hold up incoming events.
+    val uiIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    fun readPreview(context: Context, filter: String, complete: (String) -> Unit) {
+        val app = context.applicationContext
+        uiIo.execute {
+            val start = android.os.SystemClock.elapsedRealtime()
+            val (log, bytesRead) = runCatching {
+                val result = StringBuilder()
+                var bytes = 0
+                for (name in listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")) {
+                    val file = File(app.noBackupFilesDir, name)
+                    if (!file.isFile) continue
+                    java.io.RandomAccessFile(file, "r").use { input ->
+                        val size = input.length()
+                        val startAt = (size - 65536L).coerceAtLeast(0L)
+                        val buffer = ByteArray((size - startAt).toInt())
+                        input.seek(startAt)
+                        input.readFully(buffer)
+                        bytes += buffer.size
+                        val part = String(buffer, Charsets.UTF_8)
+                        result.append(if (startAt > 0) part.substringAfter('\n', "") else part)
+                        result.append('\n')
+                    }
+                }
+                val filtered = result.lineSequence()
+                    .filter { filter.isBlank() || it.contains(filter, ignoreCase = true) }
+                    .joinToString("\n").trim()
+                filtered.takeLast(28000) to bytes
+            }.getOrDefault("" to 0)
+            write(app, "LOG_PREVIEW bytesRead=$bytesRead chars=${log.length} elapsedMs=${android.os.SystemClock.elapsedRealtime() - start}")
+            complete(log)
+        }
+    }
+
+    fun reportHardware(context: Context) {
+        val app = context.applicationContext
+        uiIo.execute {
+            val memory = android.app.ActivityManager.MemoryInfo()
+            app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
+            val storage = android.os.StatFs(app.noBackupFilesDir.path)
+            val hardware = android.os.Build.HARDWARE
+            val soc = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else hardware
+            write(app, "DEVICE_DIAGNOSTIC maker=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} " +
+                "android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} " +
+                "firmware=${android.os.Build.DISPLAY} cpu=$soc abi=${android.os.Build.SUPPORTED_ABIS.firstOrNull()} " +
+                "cores=${Runtime.getRuntime().availableProcessors()} ramMiB=${memory.totalMem / 1048576L} " +
+                "storageMiB=${storage.totalBytes / 1048576L} freeMiB=${storage.availableBytes / 1048576L}")
+        }
+    }
 }

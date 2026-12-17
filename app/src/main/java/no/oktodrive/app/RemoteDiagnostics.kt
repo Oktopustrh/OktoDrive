@@ -34,6 +34,7 @@ internal object RemoteDiagnostics {
     // Accessed only by the single upload executor; elapsed time survives wall-clock changes.
     private var nextAttemptElapsed = 0L
     private var consecutiveFailures = 0
+    private var lastManualElapsed = -60_000L
     private fun deferAfterFailure(c: Context) {
         consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(4)
         val delay = UPLOAD_INTERVAL_MS * (1L shl consecutiveFailures)
@@ -136,14 +137,43 @@ internal object RemoteDiagnostics {
             try { attempt(c) } finally { requestPending.set(false) }
         }
     }
-    private fun attempt(c: Context) {
+    private fun attempt(c: Context, manual: Boolean = false) {
         if (!allowed(c)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now < nextAttemptElapsed) return
+        if (!manual && now < nextAttemptElapsed) return
         nextAttemptElapsed = now + UPLOAD_INTERVAL_MS
         prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + UPLOAD_INTERVAL_MS).apply()
         runCatching { flush(c) }.onFailure { deferAfterFailure(c) }
     }
+    private fun requestManual(context: Activity) {
+        val app = context.applicationContext
+        if (!requestPending.compareAndSet(false, true)) {
+            Toast.makeText(context, "Et forsøk er allerede i kø eller pågår", Toast.LENGTH_SHORT).show()
+            return
+        }
+        executor.execute {
+            try {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!allowed(app)) return@execute
+                if (now - lastManualElapsed < 60_000L) {
+                    context.runOnUiThread {
+                        if (!context.isDestroyed) Toast.makeText(context, "Vent ett minutt mellom manuelle forsøk", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+                lastManualElapsed = now
+                val previousAck = prefs(app).getLong("last_ack", 0L)
+                attempt(app, manual = true)
+                val newAck = prefs(app).getLong("last_ack", 0L) != previousAck
+                context.runOnUiThread {
+                    if (!context.isDestroyed) Toast.makeText(context,
+                        if (newAck) "Mottaker bekreftet en loggpakke" else "Ingen ny bekreftelse. Se loggstatus.",
+                        Toast.LENGTH_LONG).show()
+                }
+            } finally { requestPending.set(false) }
+        }
+    }
+
     // Preserve event categories and numeric diagnostics; remove free text likely to contain personal data.
     private fun scrub(line: String): String {
         var s = line.replace(Regex("(?i)\\b(?:password|passord|token|secret|authorization|access[_ -]?key)\\s*[:=]\\s*\\S+"), "[redacted]")
@@ -312,7 +342,7 @@ internal object RemoteDiagnostics {
         if (allowed(a)) {
             AlertDialog.Builder(a).setTitle("Logg og diagnostikk")
                 .setMessage(status(a) + "\nEnhet: " + device(a))
-                .setPositiveButton("Send testlogg nå") { _, _ -> DiagnosticJournal.write(a, "TEST_LOG device=${device(a)} build=${BuildConfig.VERSION_CODE}"); DiagnosticJournal.requestUpload(a) }
+                .setPositiveButton("Send ventende logger nå") { _, _ -> requestManual(a) }
                 .setNeutralButton("Slå av") { _, _ -> disable(a) }
                 .setNegativeButton("Lukk", null).show()
             return
