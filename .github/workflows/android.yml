@@ -22,11 +22,21 @@ jobs:
               subprocess.run(['openssl', 'pkcs7', '-print_certs', '-noout'], input=pkcs, check=True)
   build:
     needs: tls-chains
+    concurrency:
+      group: ${{ startsWith(github.ref, 'refs/heads/test/ts-') && 'oktodrive-ts-pilot-publish' || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test Pilot publication guards
+        run: python3 -m unittest discover -s tools -p test_pilot_release_guard.py
+      - name: Verify Pilot branch and source
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/ts-') }}
+        run: python3 tools/pilot_release_guard.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

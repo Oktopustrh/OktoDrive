@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1076,
+    "versionName": "0.3.46",
+    "notes": "• Loggvisning og lagring jobber i bakgrunnen, med et mindre forhåndsvisningsutdrag.\n• Manuell opplasting viser om mottakeren faktisk bekreftet en loggpakke.\n• Teknisk logg viser modell, Android, firmware, prosessor, RAM, lagring og tid brukt på loggvisning.\n• Lydfiltre, PTT og Merk feil er uendret."
+  },
+  {
     "versionCode": 1075,
     "versionName": "0.3.45",
     "notes": "• Tekniske sendefeil logges uten pip mens du holder PTT inne.\n• Fristen for første lydpakke er 300 ms. Sendingen starter så snart lyden er klar.\n• Lokalt sperrepip ved avvist PTT og BREAK-varslet er uendret."

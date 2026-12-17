@@ -1,13 +1,17 @@
 import hashlib, json, os, re, subprocess, tempfile
 from pathlib import Path
+from pilot_release_guard import verify_source, check_apk, check_previous
+
+expected_version = verify_source()
 
 apk, = Path("app/build/outputs/apk/release").glob("*.apk")
 sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
 badging = subprocess.check_output([str(sdk/"aapt"),"dump","badging",str(apk)],text=True)
 p = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",badging)
 minimum = re.search(r"sdkVersion:'(\d+)'",badging)
-assert p and minimum and p[1]=="no.oktodrive.ts", "Unexpected application ID"
-assert "application-debuggable" not in badging, "Only a release APK may be published"
+if not p or not minimum:
+    raise RuntimeError("Could not read signed APK package metadata")
+check_apk(expected_version, p[1], p[3], int(p[2]), int(minimum[1]), "application-debuggable" in badging)
 assert not os.environ.get("OKTODRIVE_TS_TEST_PASSWORD"), "Private password must not be embedded"
 cert = subprocess.check_output([str(sdk/"apksigner"),"verify","--print-certs",str(apk)],text=True)
 signers = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)",cert)
@@ -40,11 +44,7 @@ with tempfile.TemporaryDirectory() as d:
     if prior.returncode==0:
         gh("release","download","ts-latest","--pattern","update-ts.json","--dir",d,"--repo",repo)
         old=json.loads((root/"update-ts.json").read_text())
-        assert old["applicationId"]==metadata["applicationId"]
-        assert old["certificateSha256"]==metadata["certificateSha256"],"Signing key changed"
-        if old["versionCode"]>=metadata["versionCode"]:
-            print("No newer versionCode; leaving published release intact")
-            raise SystemExit(0)
+        check_previous(old, metadata)
     elif "release not found" not in prior.stderr.lower():
         raise RuntimeError("Could not verify previous release: "+prior.stderr)
     (root/"update-ts.json").write_text(json.dumps(metadata,indent=2))

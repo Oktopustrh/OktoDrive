@@ -747,15 +747,17 @@ class MainActivity : Activity() {
     }
     private var lastDiagnostics = "Ingen tilkoblingsforsøk ennå."
 
-    private var exportLog = ""
+    private var exportLogFilter = ""
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 901 && resultCode == RESULT_OK) {
             val destination = data?.data ?: return
-            val content = exportLog
+            val filter = exportLogFilter
             DiagnosticJournal.uiIo.execute {
                 val saved = runCatching {
-                    checkNotNull(contentResolver.openOutputStream(destination)).use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                    checkNotNull(contentResolver.openOutputStream(destination)).bufferedWriter(Charsets.UTF_8).use {
+                        DiagnosticJournal.exportRetained(applicationContext, filter, it)
+                    }
                 }.isSuccess
                 runOnUiThread {
                     if (!isDestroyed) Toast.makeText(this,
@@ -782,7 +784,7 @@ class MainActivity : Activity() {
             .setMessage(log.ifBlank { "Ingen treff i siste loggutdrag." })
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
-                exportLog = log
+                exportLogFilter = filter
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"

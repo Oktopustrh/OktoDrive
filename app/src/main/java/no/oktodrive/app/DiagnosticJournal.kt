@@ -269,6 +269,18 @@ internal object DiagnosticJournal {
         }
     }
 
+    // Called off the UI thread; preserve full retained export without reading it into memory.
+    fun exportRetained(context: Context, filter: String, out: java.io.Writer) {
+        for (name in listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")) {
+            val file = File(context.noBackupFilesDir, name)
+            if (!file.isFile) continue
+            file.useLines(Charsets.UTF_8) { lines ->
+                lines.filter { filter.isBlank() || it.contains(filter, ignoreCase = true) }
+                    .forEach { out.write(it); out.write("\n") }
+            }
+        }
+    }
+
     fun reportHardware(context: Context) {
         val app = context.applicationContext
         uiIo.execute {
