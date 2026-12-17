@@ -234,6 +234,12 @@ internal object DiagnosticJournal {
     private var crashInstalled = false
     private fun readDisk(context: Context): String = listOf("ts-diagnostics.previous.log", "ts-diagnostics.log")
         .joinToString("\n") { name -> runCatching { File(context.noBackupFilesDir, name).readText() }.getOrDefault("") }
+    // Retained for crash-recovery instrumentation; never use the unbounded read on the UI thread.
+    fun read(context: Context): String {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        return readDisk(context.applicationContext)
+    }
+
     // Keep disk I/O, decoding and filtering off the activity thread. Never use
     // the journal writer here: a slow UI read must not hold up incoming events.
     val uiIo = java.util.concurrent.Executors.newSingleThreadExecutor()
