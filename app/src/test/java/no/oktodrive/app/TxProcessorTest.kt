@@ -61,4 +61,17 @@ class TxProcessorTest {
             assertArrayEquals(ByteArray(1920), bytes)
         }
     }
+    @Test fun lightCompressionPreservesQuietAudioAndReducesLoudSustainedAudio() {
+        val processor = TxProcessor(0, 0, compressStrongSignals = true)
+        val quiet = pcm(ShortArray(960) { 1000 })
+        val original = quiet.copyOf()
+        processor.process(quiet)
+        assertArrayEquals(original, quiet)
+        val loud = pcm(ShortArray(960) { 28000 })
+        processor.process(loud)
+        assertTrue(samples(loud).last() in 14000..27999)
+        val zero = pcm(ShortArray(960))
+        processor.process(zero)
+        assertArrayEquals(pcm(ShortArray(960)), zero)
+    }
 }

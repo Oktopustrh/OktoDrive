@@ -19,6 +19,19 @@ internal class SoftwareOpusEncoder(private val requestedBitrate: Int = 24000) {
     fun supportsResetState(): Boolean = resetMethod != null
     fun tryResetState(): Boolean = runCatching { resetMethod?.invoke(encoder); resetMethod != null }.getOrDefault(false)
 
+    /** Exercise the real encoder path with synthetic PCM only. Never enqueue a warm-up packet. */
+    fun warmUp(): Boolean {
+        if (!supportsResetState()) return false
+        val pcm = ByteArray(1920)
+        for (i in 0 until 960) {
+            val sample = if ((i / 48) % 2 == 0) 1200 else -1200
+            pcm[i * 2] = sample.toByte()
+            pcm[i * 2 + 1] = (sample shr 8).toByte()
+        }
+        repeat(3) { encode(pcm) }
+        return tryResetState()
+    }
+
     fun diagnostics(): String {
         val names = listOf("getBitrate","getComplexity","getUseVBR","getUseConstrainedVBR","getUseInbandFEC","getUseDTX","getPacketLossPercent","getBandwidth","getMaxBandwidth","getApplication","getSignalType","getLookahead")
         val values = names.joinToString(" ") { name ->

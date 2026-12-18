@@ -89,4 +89,17 @@ class VoiceMixerTest {
         assertEquals(1, existing.activeSpeakers)
     }
 
+    @Test fun activeOverflowReplacesOldestAndRemainsBounded() {
+        val log = mutableListOf<String>()
+        val mixer = VoiceMixer(log::add)
+        val enc = encoder()
+        for (i in 0..2) mixer.offer(1, i, 1, tone(enc, 440.0, i), i * 20L)
+        mixer.render(40, 1f, false)
+        for (i in 3..25) mixer.offer(1, i, 1, tone(enc, 440.0, i), 60L + i)
+        assertTrue(log.any { it.contains("dropped=oldest") })
+        mixer.render(1100, 1f, false)
+        val report = log.last { it.startsWith("RX_STREAM") }
+        assertTrue(report.contains("capacity=12"))
+        assertTrue(report.contains("droppedOldest="))
+    }
 }

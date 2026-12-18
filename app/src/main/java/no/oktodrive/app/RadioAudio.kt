@@ -246,7 +246,15 @@ internal class RadioAudio(
     fun attach(socket: LocalTeamspeakClientSocket) {
         client = socket
         running = true
-        ensureSessionEncoder(bitrate, "session-attach")
+        // Attach runs on the connection worker, not the PTT/audio thread.
+        // A small one-time warm-up exercises the software encoder without using the microphone.
+        synchronized(encoderLock) {
+            val encoder = ensureSessionEncoder(bitrate, "session-attach")
+            val started = System.nanoTime()
+            val warmed = runCatching { encoder.warmUp() }.getOrDefault(false)
+            if (!warmed) createSessionEncoderLocked(bitrate, "warmup-fallback")
+            log("TX_ENCODER_WARMUP applied=$warmed tookUs=${(System.nanoTime()-started)/1000} transmitted=0")
+        }
         log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
         socket.setVoiceHandler { packet ->
             if (running && !locallySilent && packet.codecData.isNotEmpty() && packet.clientId != socket.clientId) {
@@ -577,7 +585,7 @@ internal class RadioAudio(
             val sendAttenuationDb = txAttenuationDb.coerceIn(0, 9)
             val sendGainDb = txGainDb.coerceIn(-12, 12)
             val sendEqDb = txEqDb
-            val processor = TxProcessor(sendGainDb - sendAttenuationDb, sendEqDb)
+            val processor = TxProcessor(sendGainDb - sendAttenuationDb, sendEqDb, compressStrongSignals = true)
             
             val size = maxOf(AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT), 7680)
             record = AudioRecord(source,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
@@ -614,6 +622,7 @@ internal class RadioAudio(
             var levelFrames = 0
             var readCalls = 0L; var readBytes = 0L; var maxReadUs = 0L; var maxEncodeUs = 0L; var maxProcessUs = 0L
             val pcm = ByteArray(1920)
+            val onsetGuard = if (speex != null) TxOnsetGuard() else null
             while (running && talking && token == generation) {
                 var filled = 0
                 while (filled < pcm.size && talking && token == generation) {
@@ -630,21 +639,21 @@ internal class RadioAudio(
                 val sampleLevel = levelFrames % 100 == 0
                 val rawLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
                 val processStart = System.nanoTime()
+                onsetGuard?.remember(pcm)
                 speex?.process(pcm)
                 val filteredLevel = if (sampleLevel) DiagnosticLevels.pcm16(pcm) else ""
+                val onsetProtected = onsetGuard?.protect(pcm) == true
+                if (onsetProtected) log("TX onset protection frame=$levelFrames")
                 val clipped = processor.process(pcm)
                 maxProcessUs = maxOf(maxProcessUs, (System.nanoTime()-processStart)/1000)
-                if (sampleLevel) log("TX_STAGES raw=$rawLevel afterSpeex=$filteredLevel afterGainEq=${DiagnosticLevels.pcm16(pcm)}")
-                val samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                var peak = 0
-                var squares = 0.0
-                for (i in 0 until pcm.size step 2) {
-                    val sample = samples.getShort(i).toInt()
-                    peak = maxOf(peak, kotlin.math.abs(sample))
-                    squares += sample.toDouble() * sample
+                // Level diagnostics only on the sampled frame, not every audio frame.
+                if (sampleLevel) {
+                    val processedLevel = DiagnosticLevels.pcm16(pcm)
+                    log("TX_STAGES raw=$rawLevel afterSpeex=$filteredLevel afterGainEq=$processedLevel onsetProtected=$onsetProtected")
+                    val level = processedLevel.substringBefore(",clip:").replace("rms:", "rms=").replace(",peak:", " peak=")
+                    log("TX level $level clipped=$clipped route=${record.routedDevice?.type}")
                 }
-                val rms = kotlin.math.sqrt(squares / (pcm.size / 2))
-                if (++levelFrames % 100 == 0) log("TX level rms=${rms.toInt()} peak=$peak clipped=$clipped route=${record.routedDevice?.type}")
+                levelFrames++
                 val encodeStart = System.nanoTime()
                 val bytes = software.encode(pcm)
                 maxEncodeUs = maxOf(maxEncodeUs, (System.nanoTime()-encodeStart)/1000)
@@ -702,10 +711,8 @@ internal class RadioAudio(
             thread.interrupt()
             runCatching { thread.join(500) }
             if (thread.isAlive) {
-                log("Audio close capture thread still stopping after 500ms; forcing recorder close")
+                log("Audio close capture thread still stopping after 500ms; capture thread retains release ownership")
                 runCatching { recording?.stop() }
-                runCatching { recording?.release() }
-                recording = null
                 runCatching { thread.join(500) }
                 if (thread.isAlive) log("Audio close capture thread did not stop after 1000ms")
             }

@@ -23,6 +23,8 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         var late = 0L
         var received = 0L
         var overflow = 0L
+        var lastOverflowLog = -1000L
+        var droppedOldest = 0L
         var duplicates = 0L
         var highQueue = 0; var decoded = 0L; var maxDecodeUs = 0L; var decodeErrors = 0L; var lastReport = now; var minSamples = Int.MAX_VALUE; var maxSamples = 0; var sequenceResets = 0L
     }
@@ -31,7 +33,7 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
     private var limiter = 1f
     private var renderCount = 0L
     private fun report(id: Int, s: Stream, now: Long, reason: String) {
-        log("RX_STREAM sender=$id reason=$reason received=${s.received} plc=${s.lost} late=${s.late} overflow=${s.overflow} duplicate=${s.duplicates} queue=${s.packets.size} highQueue=${s.highQueue} capacity=12 decoded=${s.decoded} decodeErrors=${s.decodeErrors} maxDecodeUs=${s.maxDecodeUs} minSamples=${if(s.decoded==0L) -1 else s.minSamples} maxSamples=${s.maxSamples} sequenceResets=${s.sequenceResets} jitterMs=${s.jitter.toInt()} expected=${s.expected} ageMs=${now-s.firstArrival}")
+        log("RX_STREAM sender=$id reason=$reason received=${s.received} plc=${s.lost} late=${s.late} overflow=${s.overflow} droppedOldest=${s.droppedOldest} duplicate=${s.duplicates} queue=${s.packets.size} highQueue=${s.highQueue} capacity=12 decoded=${s.decoded} decodeErrors=${s.decodeErrors} maxDecodeUs=${s.maxDecodeUs} minSamples=${if(s.decoded==0L) -1 else s.minSamples} maxSamples=${s.maxSamples} sequenceResets=${s.sequenceResets} jitterMs=${s.jitter.toInt()} expected=${s.expected} ageMs=${now-s.firstArrival}")
         s.lastReport=now
     }
     fun clear() { streams.clear(); activeSpeakers = 0; limiter = 1f }
@@ -61,10 +63,23 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
             }
         }
         if (s.packets.size >= 12 && !s.packets.containsKey(seq)) {
-            // Preserve the start of queued speech; render recovers missing sequences.
             s.overflow++
-            log("RX queue overflow sender=$id; newest packet dropped")
-            return
+            // Preserve prefill and the first decoded frame. Once playback is underway,
+            // prefer recent audio over an ever-staler full queue.
+            val cursor = s.expected
+            val oldest = cursor?.let { start -> s.packets.keys.minByOrNull { (it - start) and 65535 } }
+            val replace = s.firstDecoded && cursor != null && oldest != null &&
+                ((seq - cursor) and 65535) > ((oldest - cursor) and 65535)
+            if (replace && oldest != null) {
+                s.packets.remove(oldest)
+                if (s.expected == oldest) s.expected = (oldest + 1) and 65535
+                s.droppedOldest++
+            }
+            if (now - s.lastOverflowLog >= 1000L) {
+                s.lastOverflowLog = now
+                log("RX queue overflow sender=$id; dropped=${if (replace) "oldest" else "newest"} total=${s.overflow}")
+            }
+            if (!replace) return
         }
         if (s.packets.putIfAbsent(seq, bytes) != null) s.duplicates++
         s.highQueue=maxOf(s.highQueue,s.packets.size)

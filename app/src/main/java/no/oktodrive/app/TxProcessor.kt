@@ -3,10 +3,11 @@ package no.oktodrive.app
 import kotlin.math.*
 
 /** TX only, 48 kHz mono PCM16. One instance per PTT keeps EQ state across frames. */
-internal class TxProcessor(gainDb: Int, eqDb: Int) {
+internal class TxProcessor(gainDb: Int, eqDb: Int, private val compressStrongSignals: Boolean = false) {
     private val gain = 10.0.pow(gainDb.coerceIn(-21, 12) / 20.0)
     private val shelfDb = eqDb.coerceIn(-24, 0)
-    private val bypass = gainDb == 0 && shelfDb == 0
+    private val bypass = gainDb == 0 && shelfDb == 0 && !compressStrongSignals
+    private var envelope = 0.0
     private val b0: Double
     private val b1: Double
     private val b2: Double
@@ -43,7 +44,14 @@ internal class TxProcessor(gainDb: Int, eqDb: Int) {
                 z2 = b2 * raw - a2 * y
                 y
             }
-            val scaled = filtered * gain
+            // Downward compression only: no raising of idle noise, no added lookahead.
+            val compressed = if (compressStrongSignals) {
+                val amplitude = abs(filtered)
+                envelope += (amplitude - envelope) * if (amplitude > envelope) 0.025 else 0.00035
+                val reduction = if (envelope > 14000.0) (14000.0 + (envelope - 14000.0) * 0.5) / envelope else 1.0
+                filtered * reduction
+            } else filtered
+            val scaled = compressed * gain
             if (scaled > 32767 || scaled < -32768) clipped++
             val sample = scaled.coerceIn(-32768.0, 32767.0).toInt()
             pcm[i] = sample.toByte()
