@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1078,
+    "versionName": "0.3.48",
+    "notes": "• Krasjsikring av Opus-koderen: ny koder per PTT-økt og ett kontrollert nytt forsøk ved intern assertion.\n• Sikker avslutning av opptakstråden og beskyttelse mot overlappende sending.\n• Loggvisning tåler radioer uten filvelger. Gjentatte knappetrykk logges sjeldnere; kritisk diagnostikk prioriteres og loggkøen tømmes raskere ved etterslep.\n• Lydfiltrene beholdes. Utviklerbygg for testing på fysisk radio."
+  },
+  {
     "versionCode": 1077,
     "versionName": "0.3.47",
     "notes": "• Lydbygg med gamle TM7/Android 7 som referanse.\n• Opus varmes opp ved tilkobling uten å sende lyd.\n• Speex får en forsiktig oppstartsbeskyttelse, og TX får lett komprimering av sterke signaler.\n• RX-køen prioriterer fersk lyd ved vedvarende overbelastning; RX AGC beholdes.\n• Mindre beregning og loggstøy i lydtrådene. Må testes på fysisk radio."
