@@ -40,14 +40,17 @@ internal object DiagnosticJournal {
     }
     private fun routine(message: String): Boolean {
         // The connection adds a session prefix to audio diagnostic messages.
-        val body = if (message.startsWith("session=")) message.substringAfter(' ') else message
+        val body = if (message.startsWith("session=")) message.substringAfter(": ", message) else message
         return listOf("RX packet=", "TX Opus frames handed", "RX_TIMING ", "TX_TIMING ",
-            "TX_STAGES ", "TX level ", "RX level ", "RX_LEVEL ", "RX_AGC ").any { body.startsWith(it) }
+            "TX_STAGES ", "TX level ", "RX level ", "RX_LEVEL ", "RX_AGC ", "RX_MIX ",
+            "RX stats ", "RX simultaneousSpeakers=").any { body.startsWith(it) } ||
+            (body.startsWith("RX_STREAM ") && body.contains("reason=periodic") && body.contains("decodeErrors=0"))
     }
     private fun automaticTrigger(message: String): Boolean =
         message.contains("queue overflow", ignoreCase = true) ||
         message.contains("PTT rejected") || message.contains("RX AudioTrack stalled") ||
-        message.contains("UI_STALL delayMs=")
+        message.contains("UI_STALL delayMs=") || message.contains("TX_ENCODER_ASSERTION") ||
+        message.contains("TX_ENCODER_FATAL")
     fun write(context: Context, message: String) {
         val app = context.applicationContext
         val utc = System.currentTimeMillis()
@@ -68,7 +71,9 @@ internal object DiagnosticJournal {
                     if (!file.renameTo(previous)) file.delete()
                 }
                 file.appendText(line, Charsets.UTF_8)
-                runCatching { RemoteDiagnostics.append(app, line) }.onFailure { failures.incrementAndGet() }
+                val critical = message.contains("TX_ENCODER_ASSERTION") || message.contains("TX_ENCODER_FATAL") ||
+                    message.contains("TX_ENCODER_RECOVERED") || message.contains("LOG_EXPORT_UNAVAILABLE")
+                runCatching { RemoteDiagnostics.append(app, line, critical = critical) }.onFailure { failures.incrementAndGet() }
             }.onFailure { failures.incrementAndGet() }
         }
     }

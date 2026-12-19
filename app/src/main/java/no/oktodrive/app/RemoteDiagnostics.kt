@@ -143,7 +143,16 @@ internal object RemoteDiagnostics {
         if (!manual && now < nextAttemptElapsed) return
         nextAttemptElapsed = now + UPLOAD_INTERVAL_MS
         prefs(c).edit().putLong("next_upload", System.currentTimeMillis() + UPLOAD_INTERVAL_MS).apply()
-        runCatching { flush(c) }.onFailure { deferAfterFailure(c) }
+        runCatching {
+            flush(c)
+            // Drain a limited backlog after a confirmed upload without hammering the collector.
+            // Keep normal periodic/manual uploads unchanged when the queue is small.
+            if (!manual) repeat(2) {
+                if (!allowed(c) || consecutiveFailures != 0 || staged(c).exists() ||
+                    active(c).length() <= 2L * BATCH_LIMIT) return@runCatching
+                flush(c)
+            }
+        }.onFailure { deferAfterFailure(c) }
     }
     private fun requestManual(context: Activity) {
         val app = context.applicationContext

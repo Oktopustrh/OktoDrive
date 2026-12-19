@@ -259,7 +259,9 @@ class MainActivity : Activity() {
             }
             return true
         }
-        DiagnosticJournal.write(this, "HW action=${event.action} key=${event.keyCode} scan=${event.scanCode} source=${event.source} device=${event.deviceId} repeat=${event.repeatCount} cancelled=${event.isCanceled}")
+        // Keep key transitions and sparse repeat samples; never change the actual key handling.
+        if (event.repeatCount == 0 || event.isCanceled || event.repeatCount % 100 == 0)
+            DiagnosticJournal.write(this, "HW action=${event.action} key=${event.keyCode} scan=${event.scanCode} source=${event.source} device=${event.deviceId} repeat=${event.repeatCount} cancelled=${event.isCanceled}")
         if (handleHardwareSignal(event.keyCode, event.scanCode, event.action, event.repeatCount, event.isCanceled, "key")) return true
         return super.dispatchKeyEvent(event)
     }
@@ -785,11 +787,21 @@ class MainActivity : Activity() {
             .setNegativeButton("Lukk", null)
             .setNeutralButton("Lagre logg") { _, _ ->
                 exportLogFilter = filter
-                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-${BuildConfig.VERSION_NAME}-logg.txt")
-                }, 901)
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "OktoDrive-TS-${BuildConfig.VERSION_NAME}-logg.txt")
+                    }, 901)
+                } catch (e: android.content.ActivityNotFoundException) {
+                    DiagnosticJournal.write(this, "LOG_EXPORT_UNAVAILABLE type=ActivityNotFoundException")
+                    Toast.makeText(this, "Radioen mangler filvelger. Bruk Kopier i loggvisningen.", Toast.LENGTH_LONG).show()
+                    showLogPreview(filter, log)
+                } catch (e: SecurityException) {
+                    DiagnosticJournal.write(this, "LOG_EXPORT_UNAVAILABLE type=SecurityException")
+                    Toast.makeText(this, "Kan ikke åpne filvelger. Bruk Kopier i loggvisningen.", Toast.LENGTH_LONG).show()
+                    showLogPreview(filter, log)
+                }
             }
             .setPositiveButton("Kopier") { _, _ ->
                 val clipboard = getSystemService(android.content.ClipboardManager::class.java)

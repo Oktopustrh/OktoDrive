@@ -104,7 +104,7 @@ internal class RadioAudio(
     @Volatile private var sessionEncoderResetCount = 0
     @Volatile private var sessionEncoderBurstCount = 0
     private var playbackThread: Thread? = null
-    private var captureThread: Thread? = null
+    @Volatile private var captureThread: Thread? = null
     private var client: LocalTeamspeakClientSocket? = null
     private val txInhibit = TxInhibit.Gate()
     private fun requestCaptureStop(reason: String) {
@@ -144,7 +144,7 @@ internal class RadioAudio(
     private fun createSessionEncoderLocked(normalizedBitrate: Int, reason: String): SoftwareOpusEncoder {
         val now = android.os.SystemClock.elapsedRealtime()
         val initStarted = System.nanoTime()
-        val created = SoftwareOpusEncoder(normalizedBitrate)
+        val created = SoftwareOpusEncoder(normalizedBitrate, log)
         sessionEncoder = created
         sessionEncoderBitrate = created.targetBitrate()
         sessionEncoderCreatedAt = now
@@ -159,34 +159,12 @@ internal class RadioAudio(
     private fun prepareEncoderBurst(targetBitrate: Int, reason: String): SoftwareOpusEncoder {
         synchronized(encoderLock) {
             val normalized = TxEncoderPolicy.normalizedBitrate(targetBitrate)
-            val encoder = if (sessionEncoder != null && sessionEncoderBitrate == normalized) {
-                sessionEncoder!!
-            } else {
-                createSessionEncoderLocked(normalized, reason)
-            }
-            val now = android.os.SystemClock.elapsedRealtime()
-            val ageMs = if (sessionEncoderCreatedAt == 0L) -1 else now - sessionEncoderCreatedAt
-            val burstNumber = sessionEncoderBurstCount + 1
-            val resetStarted = System.nanoTime()
-            val resetApplied = encoder.tryResetState()
-            val resetUs = (System.nanoTime() - resetStarted) / 1000
-            val resetSupported = encoder.supportsResetState()
-            if (TxEncoderPolicy.shouldRecreateForResetFailure(resetSupported, resetApplied)) {
-                val recreated = createSessionEncoderLocked(normalized, "$reason-reset-fallback")
-                sessionEncoderBurstCount = burstNumber
-                log(
-                    "TX_ENCODER_RESET reason=$reason bitrate=${recreated.targetBitrate()} state=fallback_recreate resetUs=$resetUs " +
-                        "encoderAgeMs=$ageMs burst=$burstNumber resets=$sessionEncoderResetCount"
-                )
-                return recreated
-            }
-            sessionEncoderBurstCount = burstNumber
-            if (resetApplied) sessionEncoderResetCount += 1
-            log(
-                "TX_ENCODER_RESET reason=$reason bitrate=${encoder.targetBitrate()} " +
-                    "state=${if (resetApplied) "applied" else if (resetSupported) "failed" else "unsupported"} resetUs=$resetUs " +
-                    "encoderAgeMs=$ageMs burst=$burstNumber resets=$sessionEncoderResetCount"
-            )
+            // A codec belongs to exactly one burst. Never reset/reuse a codec which
+            // may have corrupted SILK state after the previous PTT.
+            val encoder = ensureSessionEncoder(normalized, "$reason-fresh")
+            sessionEncoder = null
+            sessionEncoderBitrate = -1
+            log("TX_ENCODER_BURST reason=$reason bitrate=$normalized state=fresh")
             return encoder
         }
     }
@@ -249,10 +227,10 @@ internal class RadioAudio(
         // Attach runs on the connection worker, not the PTT/audio thread.
         // A small one-time warm-up exercises the software encoder without using the microphone.
         synchronized(encoderLock) {
-            val encoder = ensureSessionEncoder(bitrate, "session-attach")
             val started = System.nanoTime()
-            val warmed = runCatching { encoder.warmUp() }.getOrDefault(false)
-            if (!warmed) createSessionEncoderLocked(bitrate, "warmup-fallback")
+            // Warm a disposable codec; the actual transmit codec has never encoded PCM.
+            val warmed = runCatching { SoftwareOpusEncoder(bitrate, log).warmUp() }.getOrDefault(false)
+            createSessionEncoderLocked(bitrate, "session-attach-fresh")
             log("TX_ENCODER_WARMUP applied=$warmed tookUs=${(System.nanoTime()-started)/1000} transmitted=0")
         }
         log("DEVICE manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} app=${BuildConfig.VERSION_NAME}")
@@ -383,11 +361,11 @@ internal class RadioAudio(
                 locallySilent = locallySilent,
                 connected = connected,
                 cooldownPassed = cooldownPassed,
-                recordingActive = recording != null,
+                recordingActive = recording != null || captureThread?.isAlive == true,
                 captureStopInProgress = captureStopInProgress.get()
             )
         ) {
-            if (TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
+            if (!talking && TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
                 requestCaptureStop("break-rejected")
             }
             return false
@@ -440,6 +418,7 @@ internal class RadioAudio(
                 while (outgoing.isNotEmpty() && android.os.SystemClock.elapsedRealtime() < deadline && token == generation) Thread.sleep(10)
                 success = outgoing.isEmpty() && token == generation
             } catch (e: Exception) { log("BREAK failed: ${e.javaClass.simpleName}") }
+            catch (e: AssertionError) { log("BREAK failed: ${e.javaClass.simpleName}") }
             finally {
                 synchronized(this) {
                     if (token == generation) {
@@ -462,11 +441,11 @@ internal class RadioAudio(
             talking = talking,
             locallySilent = locallySilent,
             connected = connected,
-            recordingActive = recording != null,
+            recordingActive = recording != null || captureThread?.isAlive == true,
             captureStopInProgress = captureStopInProgress.get()
         )
         if (!canStart) {
-            if (TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
+            if (!talking && TxCaptureRecoveryPolicy.shouldRequestAsyncStop(recording != null, captureThread?.isAlive == true)) {
                 requestCaptureStop("ptt-rejected")
             }
             log(
@@ -565,6 +544,8 @@ internal class RadioAudio(
             }
         } catch (e: Exception) {
             if (talking && token == generation) log("TX digital silence test error: ${e.message}")
+        } catch (e: AssertionError) {
+            log("TX_ENCODER_FATAL action=abort-silence type=${e.javaClass.simpleName}")
         } finally {
             synchronized(this) { if (token == generation) release() }
             log("TX digital silence test stopped")
@@ -674,6 +655,7 @@ internal class RadioAudio(
         } catch (e: SecurityException) {
             if (talking && token == generation) log("TX microphone permission denied: ${e.javaClass.simpleName}")
         } catch (e: Exception) { if (talking && token == generation) log("TX error: ${e.javaClass.simpleName}: ${e.message}") }
+        catch (e: AssertionError) { log("TX_ENCODER_FATAL action=abort-burst type=${e.javaClass.simpleName}") }
         finally {
             runCatching { speex?.close() }
             runCatching { record?.stop() }
@@ -681,7 +663,7 @@ internal class RadioAudio(
             runCatching { noiseSuppressor?.release() }
             runCatching { echoCanceler?.release() }
             runCatching { record?.release() }
-            recording = null
+            if (recording === record) recording = null
             synchronized(this) {
                 if (token == generation) {
                     trace.released()
