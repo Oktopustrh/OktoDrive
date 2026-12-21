@@ -19,6 +19,8 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         var samples = 0
         var cursor = 0
         var missing = 0
+        var rmsSquares = 0.0; var levelSamples = 0L; var levelPeak = 0; var levelClips = 0L
+        var levelAt = now; var levelReported = false; var agcGain = 1f
         var lost = 0L
         var late = 0L
         var received = 0L
@@ -30,13 +32,12 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
     }
     private val streams = LinkedHashMap<Int, Stream>()
     var activeSpeakers = 0; private set
-    private var limiter = 1f
     private var renderCount = 0L
     private fun report(id: Int, s: Stream, now: Long, reason: String) {
         log("RX_STREAM sender=$id reason=$reason received=${s.received} plc=${s.lost} late=${s.late} overflow=${s.overflow} droppedOldest=${s.droppedOldest} duplicate=${s.duplicates} queue=${s.packets.size} highQueue=${s.highQueue} capacity=12 decoded=${s.decoded} decodeErrors=${s.decodeErrors} maxDecodeUs=${s.maxDecodeUs} minSamples=${if(s.decoded==0L) -1 else s.minSamples} maxSamples=${s.maxSamples} sequenceResets=${s.sequenceResets} jitterMs=${s.jitter.toInt()} expected=${s.expected} ageMs=${now-s.firstArrival}")
         s.lastReport=now
     }
-    fun clear() { streams.clear(); activeSpeakers = 0; limiter = 1f }
+    fun clear() { streams.clear(); activeSpeakers = 0 }
     fun remove(id: Int) { streams.remove(id) }
     fun offer(id: Int, sequence: Int, channels: Int, bytes: ByteArray, now: Long) {
         var s = streams[id]
@@ -86,9 +87,10 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
         if (s.received % 250L == 0L) log("RX stats sender=$id packets=${s.received} lost=${s.lost} late=${s.late} jitterMs=${s.jitter.toInt()} queue=${s.packets.size} overflow=${s.overflow} duplicates=${s.duplicates}")
     }
     /** Always returns 20ms mono. Stereo clients are downmixed before summation. */
-    fun render(now: Long, gain: Float, agc: Boolean, muted: (Int) -> Boolean = { false }): ShortArray {
+    fun render(now: Long, gain: Float, agc: Boolean, userGain: (Int) -> Float = { 1f }, muted: (Int) -> Boolean = { false }): ShortArray {
         val mix = IntArray(960)
         var active = 0
+        val decoded = IntArray(960)
         val iterator = streams.entries.iterator()
         while (iterator.hasNext()) {
             val (id, s) = iterator.next()
@@ -96,7 +98,9 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
             if (now-s.lastReport >= 1000) report(id,s,now,"periodic")
             if (muted(id)) { iterator.remove(); continue }
             if (now < s.startAt) continue
+            decoded.fill(0)
             var produced = 0
+            var frameSquares = 0.0
             for (i in mix.indices) {
                 if (s.cursor >= s.samples) {
                     val seq = s.expected ?: break
@@ -132,20 +136,39 @@ internal class VoiceMixer(private val log: (String) -> Unit = {}) {
                 }
                 if (s.cursor < s.samples) {
                     val offset = s.cursor++ * s.channels
-                    mix[i] += if (s.channels == 1) s.pcm[offset].toInt() else (s.pcm[offset].toInt() + s.pcm[offset+1].toInt()) / 2
+                    val sample = if (s.channels == 1) s.pcm[offset].toInt() else (s.pcm[offset].toInt() + s.pcm[offset+1].toInt()) / 2
+                    decoded[i] = sample
+                    frameSquares += sample.toDouble() * sample
+                    val magnitude = abs(sample)
+                    s.levelPeak = maxOf(s.levelPeak, magnitude)
+                    if (magnitude >= 32767) s.levelClips++
                     produced++
                 }
             }
-            if (produced > 0) active++
+            if (produced > 0) {
+                active++
+                val rms = kotlin.math.sqrt(frameSquares / produced)
+                // AGC is independent per speaker and never sees manual volume trim.
+                if (agc && rms > 350) {
+                    val target = (4200.0 / rms).toFloat().coerceIn(0.125f, 3f)
+                    s.agcGain += (target - s.agcGain) * if (target < s.agcGain) 0.25f else 0.025f
+                } else if (!agc) s.agcGain = 1f
+                val trim = userGain(id).coerceIn(0.1f, 2f)
+                val scale = (if (agc) s.agcGain else 1f) * trim
+                for (i in mix.indices) mix[i] += (decoded[i] * scale).toInt()
+                s.rmsSquares += frameSquares; s.levelSamples += produced
+                if (now - s.levelAt >= 1000 || !s.levelReported) {
+                    log("RX_LEVEL sender=$id rms=${kotlin.math.sqrt(s.rmsSquares / s.levelSamples).toInt()} peak=${s.levelPeak} clipped=${s.levelClips} samples=${s.levelSamples} agc=$agc agcGain=${s.agcGain} trim=$trim")
+                    s.levelReported = true; s.levelAt = now; s.rmsSquares = 0.0; s.levelSamples = 0; s.levelPeak = 0; s.levelClips = 0
+                }
+            }
         }
         if (activeSpeakers != active) { activeSpeakers = active; log("RX simultaneousSpeakers=$active") }
         val peak = mix.maxOf { abs(it) }.coerceAtLeast(1)
         val rms = kotlin.math.sqrt(mix.sumOf { it.toDouble() * it } / 960)
-        val target = if (agc && rms > 350) (4200.0 / rms).toFloat().coerceIn(0.5f, 3f) else 1f
-        limiter += (target - limiter) * if (target < limiter) 0.25f else 0.025f
-        // Peak limiter is applied to the sum, so simultaneous speakers cannot wrap PCM.
-        val scale = minOf(gain.coerceIn(0f, 2f) * if (agc) limiter else 1f, 30000f / peak)
-        if (++renderCount % 250 == 0L) log("RX_MIX rms=${rms.toInt()} peak=$peak scale=$scale agc=$agc gain=$gain active=$active")
+        // Peak limiter is applied to the sum after individual volume adjustments.
+        val scale = minOf(gain.coerceIn(0f, 2f), 30000f / peak)
+        if (++renderCount % 250 == 0L && active > 0) log("RX_MIX rms=${rms.toInt()} peak=$peak scale=$scale agc=$agc gain=$gain active=$active")
         return ShortArray(960) { (mix[it] * scale).toInt().coerceIn(-30000, 30000).toShort() }
     }
 }

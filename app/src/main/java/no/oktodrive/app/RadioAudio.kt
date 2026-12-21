@@ -39,7 +39,7 @@ internal class RadioAudio(
         if (value) incoming.removeIf { it.sender == id }
         log("LOCAL_MUTE sender=$id enabled=$value")
     }
-    fun removeUser(id: Int) { rxPayloadRates.remove(id)?.flush(); incoming.removeIf { it.sender == id }; removed.offer(id); locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
+    fun removeUser(id: Int) { userGains.remove(id); if (speaker?.first == id) speaker = null; if (collisionSpeech?.first == id) collisionSpeech = null; rxPayloadRates.remove(id)?.flush(); incoming.removeIf { it.sender == id }; removed.offer(id); locallyMuted.remove(id); autoSuppressed.remove(id); speechStarts.remove(id); speechLast.remove(id) }
     fun clearAutoMute() { autoSuppressed.clear(); speechStarts.clear(); speechLast.clear() }
     private fun acceptSpeech(id: Int): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -51,6 +51,9 @@ internal class RadioAudio(
         return !isMuted(id)
     }
     @Volatile var rxAgc = true
+    private val userGains = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+    fun setUserGain(id: Int, db: Int) { if (db == 0) userGains.remove(id) else userGains[id] = Math.pow(10.0, db.coerceIn(-20, 6) / 20.0).toFloat() }
+    @Volatile var identifySpeaker: (Int) -> String = { "sender=$it" }
     @Volatile var txUseMic = false
     @Volatile var txSpeexDb = 0
     @Volatile var txAttenuationDb = 0
@@ -273,7 +276,10 @@ internal class RadioAudio(
     private fun format(channels: Int) = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, channels)
     private fun play() {
         var track: AudioTrack? = null
-        val mixer = VoiceMixer(log)
+        val mixer = VoiceMixer { message ->
+            val id = if (message.startsWith("RX_LEVEL ") || message.startsWith("RX stream start ")) message.substringAfter("sender=", "").substringBefore(' ').toIntOrNull() else null
+            log(if (id == null) message else "$message ${identifySpeaker(id)}")
+        }
         var epoch = playbackEpoch
         val collision = CollisionWarning()
         try {
@@ -316,7 +322,7 @@ internal class RadioAudio(
                 }
                 ageHigh = maxOf(ageHigh, maxQueueAge)
                 val renderStart = System.nanoTime()
-                val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, ::isMuted)
+                val samples = mixer.render(android.os.SystemClock.elapsedRealtime(), if (talking || locallySilent) 0f else gain, rxAgc, { userGains[it] ?: 1f }, ::isMuted)
                 val other = collisionSpeech
                 val overlap = other != null && !isMuted(other.first) && loopNow - other.second in 0L..300L
                 val warning = collision.frame(talking && !locallySilent && !silenceTest, generation, overlap)

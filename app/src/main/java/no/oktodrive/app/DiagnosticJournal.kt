@@ -42,7 +42,7 @@ internal object DiagnosticJournal {
         // The connection adds a session prefix to audio diagnostic messages.
         val body = if (message.startsWith("session=")) message.substringAfter(": ", message) else message
         return listOf("RX packet=", "TX Opus frames handed", "RX_TIMING ", "TX_TIMING ",
-            "TX_STAGES ", "TX level ", "RX level ", "RX_LEVEL ", "RX_AGC ", "RX_MIX ",
+            "TX_STAGES ", "TX level ", "RX level ",
             "RX stats ", "RX simultaneousSpeakers=").any { body.startsWith(it) } ||
             (body.startsWith("RX_STREAM ") && body.contains("reason=periodic") && body.contains("decodeErrors=0"))
     }
@@ -84,6 +84,7 @@ internal object DiagnosticJournal {
         val at = System.currentTimeMillis()
         val id = java.util.UUID.randomUUID().toString()
         val safeName = name.replace(Regex("[\\r\\n]"), " ").take(80)
+        RadioService.session?.client?.logIssueSpeaker()
         captureIssue(app, id, at, safeName, "origin", coordinate = true, complete = complete)
     }
     fun markPeerIssue(context: Context, id: String, at: Long, complete: (Boolean) -> Unit) {
@@ -302,6 +303,7 @@ internal object DiagnosticJournal {
             val soc = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else hardware
             write(app, "DEVICE_DIAGNOSTIC maker=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL} " +
                 "android=${android.os.Build.VERSION.RELEASE} sdk=${android.os.Build.VERSION.SDK_INT} " +
+                "brand=${android.os.Build.BRAND} board=${android.os.Build.BOARD} product=${android.os.Build.PRODUCT} device=${android.os.Build.DEVICE} fingerprint=${android.os.Build.FINGERPRINT} " +
                 "firmware=${android.os.Build.DISPLAY} cpu=$soc abi=${android.os.Build.SUPPORTED_ABIS.firstOrNull()} " +
                 "cores=${Runtime.getRuntime().availableProcessors()} ramMiB=${memory.totalMem / 1048576L} " +
                 "storageMiB=${storage.totalBytes / 1048576L} freeMiB=${storage.availableBytes / 1048576L}")

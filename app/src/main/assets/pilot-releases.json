@@ -1,5 +1,10 @@
 [
   {
+    "versionCode": 1079,
+    "versionName": "0.3.49",
+    "notes": "• Langtrykk på talernavn: individuelt mottaksvolum −20 til +6 dB, lagret per TeamSpeak-UID.\n• RX AGC regulerer hver taler separat; utvidet logg av taler, RMS, toppnivå og regulering.\n• Merk feil velger annonserte pilotradioer i samme kanal, med felles hendelses-ID og 60 sekunders logg på hver side.\n• Utvidet maskinvareprofil ved tilkobling, prosentvisning av RX-nivå og rød AFK-bakgrunn.\n• TX-lydmotor og eksisterende innstillinger beholdes. Krever praktisk felttest."
+  },
+  {
     "versionCode": 1078,
     "versionName": "0.3.48",
     "notes": "• Krasjsikring av Opus-koderen: ny koder per PTT-økt og ett kontrollert nytt forsøk ved intern assertion.\n• Sikker avslutning av opptakstråden og beskyttelse mot overlappende sending.\n• Loggvisning tåler radioer uten filvelger. Gjentatte knappetrykk logges sjeldnere; kritisk diagnostikk prioriteres og loggkøen tømmes raskere ved etterslep.\n• Lydfiltrene beholdes. Utviklerbygg for testing på fysisk radio."

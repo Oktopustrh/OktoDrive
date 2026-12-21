@@ -39,15 +39,48 @@ internal class TeamSpeakConnection(private val context: Context) {
     @Volatile private var closing = false
     fun connected(): Boolean = !closing && socket?.state?.toString() == "CONNECTED"
     fun logUi(message: String) { note("UI $message") }
-    private val diagnosticPeers = DiagnosticPeerCoordinator()
+    private val diagnosticPeers = DiagnosticPeerCoordinator(maximum = 32, timeoutMs = 30000)
+    private val capablePeers = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private var lastAdvertisedCapability: Boolean? = null
+    private val capabilityProbeAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val capabilityPollQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun pollDiagnosticCapability() {
+        if (!connected() || closing || !capabilityPollQueued.compareAndSet(false, true)) return
+        runCatching { worker.execute {
+            try {
+                if (!connected()) return@execute
+                advertiseDiagnosticCapability()
+                if (!RemoteDiagnostics.eligibleSynchronizedReceiver(context)) return@execute
+                val channel = ownChannel ?: return@execute
+                val id = eventLocations.entries.firstOrNull { (id, where) ->
+                    where == channel && id != socket?.clientId && (capabilityProbeAt[id] ?: -60000L) + 60000L <= now()
+                }?.key ?: return@execute
+                capabilityProbeAt[id] = now()
+                command("DIAGNOSTIC_PROBE client=$id") { requireConnected().getClientInfo(id) }.getOrNull()?.let { info ->
+                    if (eventLocations[id] == channel) saveClient(id, info.map)
+                }
+            } finally { capabilityPollQueued.set(false) }
+        } }.onFailure { capabilityPollQueued.set(false) }
+    }
+    private val capabilityMarker = "OKTODRIVE_DIAG_1"
+    private fun advertiseDiagnosticCapability() {
+        val eligible = RemoteDiagnostics.eligibleSynchronizedReceiver(context)
+        if (!connected() || lastAdvertisedCapability == eligible) return
+        command("DIAGNOSTIC_CAPABILITY enabled=$eligible") {
+            val cmd = com.github.manevolent.ts3j.command.SingleCommand("clientupdate", com.github.manevolent.ts3j.protocol.ProtocolRole.CLIENT)
+            cmd.add(com.github.manevolent.ts3j.command.parameter.CommandSingleParameter("client_meta_data", if (eligible) capabilityMarker else ""))
+            requireConnected().executeCommand(cmd).complete()
+        }.onSuccess { lastAdvertisedCapability = eligible }
+    }
     @Volatile private var transportDiagnosticsTask: java.util.concurrent.ScheduledFuture<*>? = null
     fun coordinateDiagnosticIssue(id: String, markedAt: Long) {
         val channel = ownChannel ?: return
-        if (!connected()) return
+        if (!connected() || !RemoteDiagnostics.eligibleSynchronizedReceiver(context)) return
         diagnosticPeers.begin(id, channel, android.os.SystemClock.elapsedRealtime())
         val message = DiagnosticPeerProtocol.request(DiagnosticPeerRequest(id, markedAt, channel))
         val receivers = eventLocations.filterValues { it == channel }.keys
-            .filterNot { it == socket?.clientId }.sorted().take(4)
+            .filter { it != socket?.clientId && it in capablePeers }.sorted().take(32)
+        note("DIAGNOSTIC_TARGETS id=$id candidates=${receivers.size}")
         worker.execute {
             if (!closing) {
                 receivers.forEach { receiver ->
@@ -62,8 +95,8 @@ internal class TeamSpeakConnection(private val context: Context) {
         }
         watchdog.schedule({
             val selected = diagnosticPeers.finish(id, android.os.SystemClock.elapsedRealtime())
-            note("DIAGNOSTIC_COORDINATION id=$id selected=${selected.size} timeoutMs=5000")
-        }, 5000, TimeUnit.MILLISECONDS)
+            note("DIAGNOSTIC_COORDINATION id=$id selected=${selected.size} timeoutMs=30000")
+        }, 30000, TimeUnit.MILLISECONDS)
     }
     private fun requireConnected(): LocalTeamspeakClientSocket {
         check(connected()) { "Forbindelsen er brutt" }
@@ -146,6 +179,8 @@ internal class TeamSpeakConnection(private val context: Context) {
         return "Klient $id"
     }
     private fun saveClient(id: Int, fields: Map<String, String>, joining: Boolean = false) {
+        if (joining) { capablePeers.remove(id); capabilityProbeAt.remove(id); eventUids.remove(id); audio?.removeUser(id) }
+        fields["client_meta_data"]?.let { if (it == capabilityMarker) capablePeers.add(id) else capablePeers.remove(id) }
         val uid = fields["client_unique_identifier"]?.takeIf { it.isNotBlank() }
         val name = fields["client_nickname"]?.takeIf { it.isNotBlank() }
         val type = fields["client_type"]?.toIntOrNull()
@@ -156,9 +191,29 @@ internal class TeamSpeakConnection(private val context: Context) {
         uid?.let { eventUids[id] = it; restoreUserMute(id) }
     }
     fun voiceStatus(): Pair<Int, Long>? = audio?.voiceStatus()
+    fun logIssueSpeaker() {
+        val voice = voiceStatus()
+        if (voice != null) note("ISSUE_TALKER sender=${voice.first} ageMs=${now() - voice.second} ${describeSpeaker(voice.first)}")
+        else note("ISSUE_TALKER sender=unknown")
+    }
     private val eventUids = java.util.concurrent.ConcurrentHashMap<Int, String>()
     data class LocalUser(val id: Int, val name: String, val muted: Boolean, val speaking: Boolean)
     private val mutePrefs = context.getSharedPreferences("local_mutes", Context.MODE_PRIVATE)
+    private val userGainPrefs = context.getSharedPreferences("local_rx_gains", Context.MODE_PRIVATE)
+    fun speakerUid(id: Int): String? = eventUids[id]?.takeIf { ownChannel != null && eventLocations[id] == ownChannel }
+    fun speakerGain(uid: String): Int = userGainPrefs.getInt(uid, 0).coerceIn(-20, 6)
+    fun setSpeakerGain(uid: String, value: Int) {
+        val db = value.coerceIn(-20, 6)
+        userGainPrefs.edit().putInt(uid, db).apply()
+        eventUids.forEach { (id, known) -> if (known == uid) audio?.setUserGain(id, db) }
+    }
+    private fun describeSpeaker(id: Int): String {
+        val uid = eventUids[id]
+        val alias = directory.name(id)?.replace(Regex("[\\r\\n\\t]"), " ")?.take(80) ?: "unknown"
+        // Stable pseudonym across pilot logs; avoid disclosing raw TeamSpeak UID.
+        val key = uid?.let { java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray(Charsets.UTF_8)).take(12).joinToString("") { b -> "%02x".format(b.toInt() and 255) } } ?: "unknown"
+        return "talker=$alias uidHash=$key"
+    }
     fun localUsers(): List<LocalUser> {
         val active = ownChannel ?: cached.activeId
         val voice = voiceStatus()
@@ -176,6 +231,7 @@ internal class TeamSpeakConnection(private val context: Context) {
     private fun restoreUserMute(id: Int) {
         val uid = eventUids[id] ?: return
         if (mutePrefs.getBoolean(uid, false)) audio?.setMuted(id, true)
+        audio?.setUserGain(id, speakerGain(uid))
     }
     fun setAutoMute(enabled: Boolean) {
         audio?.let { it.autoMute = enabled; if (!enabled) it.clearAutoMute() }
@@ -347,7 +403,7 @@ internal class TeamSpeakConnection(private val context: Context) {
     }
 
     fun refresh(result: (Result<Snapshot>) -> Unit) {
-        worker.execute { result(runCatching { snapshot(requireConnected()) }) }
+        worker.execute { result(runCatching { advertiseDiagnosticCapability(); snapshot(requireConnected()) }) }
     }
 
     fun connect(profile: TeamSpeakTestProfile, password: String,
@@ -389,6 +445,7 @@ internal class TeamSpeakConnection(private val context: Context) {
                                     eventLocations[e.invokerId]?.takeIf { it == channel } == null ||
                                     !RemoteDiagnostics.eligibleSynchronizedReceiver(context)
                                 ) return
+                                logIssueSpeaker()
                                 DiagnosticJournal.markPeerIssue(context, parsed.event.id, parsed.event.markedAt) { saved ->
                                     if (saved && !closing && connected()) worker.execute {
                                         command("DIAGNOSTIC_ACK") { requireConnected().sendPrivateMessage(e.invokerId,
@@ -442,6 +499,8 @@ internal class TeamSpeakConnection(private val context: Context) {
                     }
                     override fun onClientLeave(e: com.github.manevolent.ts3j.event.ClientLeaveEvent) {
                         eventLocations.remove(e.clientId)
+                        capablePeers.remove(e.clientId)
+                        capabilityProbeAt.remove(e.clientId)
                         directory.leave(e.clientId); eventUids.remove(e.clientId); audio?.removeUser(e.clientId)
                     }
                     override fun onClientChanged(e: com.github.manevolent.ts3j.event.ClientUpdatedEvent) {
@@ -504,12 +563,16 @@ internal class TeamSpeakConnection(private val context: Context) {
                             client.javaClass.getMethod("getTransportDiagnostics").invoke(client) as String
                         }.getOrElse { "udpDiagnosticsUnavailable=1" }
                         note("TS3J_TRANSPORT $sample")
+                        pollDiagnosticCapability()
                     }, 10, 10, TimeUnit.SECONDS)
                     command("channelsubscribeall") { client.subscribeAll() }
                     runCatching {
-                        RadioAudio(::note) { context.resources.openRawResource(R.raw.oktodrive_break).use { it.readBytes() } }.also { audio = it; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() }
+                        RadioAudio(::note) { context.resources.openRawResource(R.raw.oktodrive_break).use { it.readBytes() } }.also { audio = it; it.identifySpeaker = ::describeSpeaker; it.attach(client); eventUids.keys.forEach(::restoreUserMute); updateWaitingRoom() }
                     }.onFailure { note("Audio initialization failed: ${it.javaClass.simpleName}"); audio?.close(); audio = null }
                     RemoteDiagnostics.connected(context)
+                    DiagnosticJournal.reportHardware(context)
+                    advertiseDiagnosticCapability()
+                    pollDiagnosticCapability()
                     eventSnapshot()
                 } catch (e: Exception) {
                     note("Connection failed: ${e.javaClass.simpleName}")

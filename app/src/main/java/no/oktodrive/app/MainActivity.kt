@@ -152,7 +152,7 @@ class MainActivity : Activity() {
     private val afkActionGate = AfkActionGate()
     private var afkPending = false
     private fun refreshMuteUi() {
-        screenRoot?.setBackgroundColor(if (mutedSpeaker) if (prefs.getBoolean("mute_green", false)) Color.rgb(22, 48, 32) else Color.rgb(60, 36, 22) else Color.rgb(32, 32, 32))
+        screenRoot?.setBackgroundColor(if (mutedSpeaker) Color.rgb(86, 25, 25) else Color.rgb(32, 32, 32))
         if (::muteButton.isInitialized) muteButton.text = if (afkPending) "BYTTER KANAL …" else if (mutedSpeaker) "UNMUTE – TILBAKE" else "MUTE – AFK"
         if (::muteButton.isInitialized) muteButton.isEnabled = mumbleConnected && !afkPending
         if (::pttButton.isInitialized) pttButton.isEnabled = mumbleConnected && !mutedSpeaker && !afkPending
@@ -553,17 +553,18 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
             })
         })
-        panel.addView(text("Mottaksnivå (0–200 %)", 18f, navy))
+        val rxLabel = text("Mottaksnivå: ${prefs.getInt("rx_gain", 100)} %", 18f, navy)
+        panel.addView(rxLabel)
         panel.addView(android.widget.SeekBar(this).apply {
             max = 200; progress = prefs.getInt("rx_gain", 100)
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) { prefs.edit().putInt("rx_gain", value).apply(); applyAudioSettings() } }
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) { rxLabel.text = "Mottaksnivå: $value %"; prefs.edit().putInt("rx_gain", value).apply(); applyAudioSettings() } }
                 override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
             })
         })
         panel.addView(android.widget.CheckBox(this).apply {
-            text = "Automatisk mottaksnivå (RX)"
+            text = "Automatisk lydutjevning (RX AGC)"
             isChecked = prefs.getBoolean("rx_agc", true)
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("rx_agc", checked).apply(); applyAudioSettings() }
         })
@@ -938,6 +939,40 @@ class MainActivity : Activity() {
     private var mutedSpeaker = false
     private val lastSpeakerName = LastSpeakerName()
     private var lastVoiceName = ""
+    private var displayedTalker: Pair<Int, String>? = null
+    private fun showSpeakerGain() {
+        val client = ts ?: return
+        val target = displayedTalker ?: return
+        val uid = client.speakerUid(target.first)
+        if (uid == null || uid != target.second) {
+            Toast.makeText(this, "Brukeridentitet er ikke tilgjengelig", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        val initial = client.speakerGain(uid)
+        fun dbFor(p: Int) = if (p <= 20) p - 20 else kotlin.math.round((p - 20) * 6.0 / 20.0).toInt()
+        fun progressFor(db: Int) = if (db <= 0) 20 + db else 20 + kotlin.math.round(db * 20.0 / 6.0).toInt()
+        fun labelFor(db: Int) = "Individuelt nivå: ${if (db > 0) "+" else ""}$db dB"
+        val label = text(labelFor(initial), 18f, navy)
+        panel.addView(label)
+        val slider = android.widget.SeekBar(this).apply {
+            max = 40; progress = progressFor(initial)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    if (fromUser) { val db = dbFor(value); client.setSpeakerGain(uid, db); label.text = labelFor(db) }
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        }
+        panel.addView(slider)
+        panel.addView(text("Demp                 0 dB                 Forsterk", 14f, navy))
+        panel.addView(Button(this).apply {
+            text = "Tilbakestill til 0 dB"
+            setOnClickListener { slider.progress = 20; client.setSpeakerGain(uid, 0); label.text = labelFor(0) }
+        })
+        AlertDialog.Builder(this).setTitle(client.speakerName(target.first)).setView(panel).setPositiveButton("Lukk", null).show()
+    }
     private val speakerTick = object : Runnable {
         override fun run() {
             val client = ts
@@ -945,11 +980,13 @@ class MainActivity : Activity() {
             val voice = client?.voiceStatus()
             val voiceActive = voice != null &&
                 android.os.SystemClock.elapsedRealtime() - voice.second < 900
-            if (voice != null && voiceActive) {
+            if (voice != null) {
                 val identity = client?.speakerIdentity(voice.first).orEmpty()
                 val resolved = client?.speakerName(voice.first).orEmpty()
                 lastVoiceName = lastSpeakerName.update(voice.first, identity, resolved)
             }
+            displayedTalker = if (voice != null && !mutedSpeaker && !afkPending && client?.isTransmitting() != true)
+                client?.speakerUid(voice.first)?.let { voice.first to it } else null
             if (::serverCountText.isInitialized) {
                 val visible = prefs.getBoolean("show_counts", true)
                 serverCountText.text = if (visible) "▤  ${client?.serverUserCount() ?: "?"}" else ""
@@ -1157,7 +1194,7 @@ class MainActivity : Activity() {
             mutedSpeaker, afkPending, oldChannel?.name, newChannel?.name,
             previous?.activeId != snapshot.activeId, newChannel?.decorative != false
         )
-        if (latestSnapshot?.activeId != snapshot.activeId) requestedChannelId = snapshot.activeId
+        if (latestSnapshot?.activeId != snapshot.activeId) { requestedChannelId = snapshot.activeId; displayedTalker = null; lastSpeakerName.clear(); lastVoiceName = "" }
         latestSnapshot = snapshot
         if (recoverAfk) {
             ts?.logUi("AFK external exit detected; confirming server unmute")
@@ -1815,7 +1852,7 @@ class MainActivity : Activity() {
         channelAndSpeaker.addView(channelRow)
         val speakerGap = spacer(10)
         channelAndSpeaker.addView(speakerGap)
-        speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        speakerText = text("Ikke tilkoblet", 22f, navy).apply { gravity = Gravity.CENTER; minHeight = dp(40); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setOnLongClickListener { showSpeakerGain(); true } }
         val speakerRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         channelCountText = text("♟  ?", 18f, muted).apply { gravity = Gravity.CENTER_VERTICAL }
         speakerRow.addView(channelCountText, LinearLayout.LayoutParams(dp(76), dp(64)))

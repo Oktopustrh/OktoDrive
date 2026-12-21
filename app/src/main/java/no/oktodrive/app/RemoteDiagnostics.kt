@@ -277,7 +277,7 @@ internal object RemoteDiagnostics {
                     f.appendText("REMOTE QUEUE overflow dropped=" + dropped + "\n")
                     p.edit().remove("dropped").commit()
                 }
-                if (f.exists() && f.length() > 0L) {
+                if (f.exists() && f.length() > 0L && c.noBackupFilesDir.listFiles { file -> file.name.startsWith("issue-window-") && file.name.endsWith(".log") }.isNullOrEmpty()) {
                     val all = f.readText()
                     var end = minOf(BATCH_LIMIT, all.length)
                     if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= 0 }?.plus(1) ?: end
@@ -303,7 +303,7 @@ internal object RemoteDiagnostics {
                     if (end < all.length) end = all.lastIndexOf('\n', end).takeIf { it >= offset }?.plus(1) ?: end
                     val eventId = window.name.removePrefix("issue-window-").removeSuffix(".log")
                     out.writeText("SYNCHRONIZED_DIAGNOSTIC id=$eventId offset=$offset\n" +
-                        all.substring(offset, end))
+                        all.substring(offset, end).lineSequence().joinToString("\n") { scrub(it) })
                     p.edit().putString("issue_source", window.name).putInt("issue_offset", end)
                         .putBoolean("staged_issue", true).apply()
                 }

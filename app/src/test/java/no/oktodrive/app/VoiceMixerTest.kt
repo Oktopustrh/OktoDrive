@@ -18,6 +18,21 @@ class VoiceMixerTest {
         data.forEachIndexed { i,v -> re+=v*cos(2*PI*frequency*i/48000); im+=v*sin(2*PI*frequency*i/48000) }
         return hypot(re,im)/data.size
     }
+    @Test fun individualTrimWorksWithAgcEnabledAndDoesNotAlterOtherTalker() {
+        val a = encoder(); val b = encoder()
+        val normal = VoiceMixer(); val adjusted = VoiceMixer()
+        val baseline = mutableListOf<Short>(); val quieter = mutableListOf<Short>()
+        for (i in 0..100) {
+            val x = tone(a, 440.0, i, 9000); val y = tone(b, 970.0, i, 9000)
+            val now = i * 20L
+            for (m in listOf(normal, adjusted)) { m.offer(1,i,1,x,now); m.offer(2,i,1,y,now) }
+            val n = normal.render(now, 1f, true)
+            val q = adjusted.render(now, 1f, true, userGain = { if (it == 1) 0.25f else 1f })
+            if (i > 30) { baseline.addAll(n.toList()); quieter.addAll(q.toList()) }
+        }
+        assertTrue(power(quieter,440.0) < power(baseline,440.0) * 0.4)
+        assertTrue(power(quieter,970.0) > power(baseline,970.0) * 0.8)
+    }
     @Test fun simultaneousTalkersRetainBothTonesAndNeverClip() {
         val a=encoder(); val b=encoder(); val mixer=VoiceMixer(); val output=mutableListOf<Short>()
         for (i in 0..60) {
